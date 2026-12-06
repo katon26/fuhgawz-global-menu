@@ -539,7 +539,9 @@ export const MediaManager = GObject.registerClass(
         }
 
         _trackForPlayer(state) {
-            if (!state || !state.title)
+            if (!state)
+                return null;
+            if (!state.title && !['Playing', 'Paused'].includes(state.status))
                 return null;
             if (state.trackId === NO_TRACK_ID && state.status === 'Stopped' && !state.lengthUs)
                 return null;

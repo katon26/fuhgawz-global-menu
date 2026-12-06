@@ -108,8 +108,8 @@ function metadata(title, artist, trackNumber = 1) {
     });
 }
 
-function propertiesChanged(bus, owner, values) {
-    const params = new GLib.Variant('(sa{sv}as)', [MPRIS_PLAYER_INTERFACE, values, []]);
+function propertiesChanged(bus, owner, values, invalidated = [], iface = MPRIS_PLAYER_INTERFACE) {
+    const params = new GLib.Variant('(sa{sv}as)', [iface, values, invalidated]);
     bus.emit(owner, 'org.freedesktop.DBus.Properties', 'PropertiesChanged', MPRIS_OBJECT_PATH, params);
 }
 
@@ -160,6 +160,30 @@ assert(manager.getRecentTracks().length === 0, 'initial recent track list must b
 assert(bus.subscriptions.size >= 2, 'must subscribe to PropertiesChanged and NameOwnerChanged');
 assert([...bus.watchers.values()].some(({ name }) => name === 'org.mpris.MediaPlayer2.spotify'),
     'must watch Spotify for immediate player lifecycle updates');
+
+const metadataLessOwner = ':1.42';
+announce(bus, 'org.mpris.MediaPlayer2.celluloid', metadataLessOwner);
+propertiesChanged(bus, metadataLessOwner, {
+    Identity: new GLib.Variant('s', 'Celluloid'),
+}, [], 'org.mpris.MediaPlayer2');
+propertiesChanged(bus, metadataLessOwner, {
+    Metadata: new GLib.Variant('a{sv}', {
+        'mpris:trackid': new GLib.Variant('o', '/org/mpris/MediaPlayer2/TrackList/NoTrack'),
+    }),
+    PlaybackStatus: new GLib.Variant('s', 'Playing'),
+});
+assert(manager.getActiveTrack()?.playerTitle === 'Celluloid',
+    'a playing metadata-less MPRIS player must retain its player label');
+propertiesChanged(bus, metadataLessOwner, {
+    PlaybackStatus: new GLib.Variant('s', 'Paused'),
+});
+assert(manager.getActiveTrack()?.playerTitle === 'Celluloid',
+    'a paused metadata-less MPRIS player must retain its player label');
+propertiesChanged(bus, metadataLessOwner, {
+    PlaybackStatus: new GLib.Variant('s', 'Stopped'),
+});
+assert(manager.getActiveTrack()?.playerTitle !== 'Celluloid',
+    'a stopped player with no track must no longer be active');
 
 let playerChanges = 0;
 let trackChanges = 0;

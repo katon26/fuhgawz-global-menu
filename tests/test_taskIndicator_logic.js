@@ -1265,6 +1265,28 @@ assert(mediaIndicator._labelText === 'Music • ▶ Flower - Soundgarden', `unex
 assert(mediaIndicator._compactLabelWidget.text === mediaIndicator.getMarqueeText(), 'compact panel label must show the active marquee text');
 assert(mediaIndicator._statusIconWidget.icon_name === 'audio-x-generic-symbolic', 'media state should use the symbolic media icon');
 
+fakeMedia.publishTrack({
+    player: 'org.mpris.MediaPlayer2.celluloid',
+    playerName: 'org.mpris.MediaPlayer2.celluloid',
+    playerTitle: 'Celluloid',
+    identity: 'Celluloid',
+    title: '',
+    artist: '',
+});
+assert(mediaIndicator._labelText === 'Celluloid • ▶' &&
+    mediaIndicator._labelText.split('Celluloid').length - 1 === 1,
+    'an active title-less media chip must stay labeled without duplicating the player name');
+assert(mediaIndicator._mediaTitleLabel?.text === 'Celluloid',
+    'the visible media chip title must fall back to the resolved player name');
+assert(mediaIndicator._mediaAppLabel?.text === '',
+    'the media chip must suppress its duplicate player label when used as the title');
+fakeMedia.publishTrack({ ...flowerTrack, playerTitle: 'Celluloid', title: 'Unknown Title', artist: '' });
+assert(mediaIndicator._mediaTitleLabel?.text === 'Celluloid',
+    'an Unknown Title metadata placeholder must also fall back to the resolved player name');
+assert(mediaIndicator._mediaAppLabel?.text === '',
+    'an Unknown Title fallback must suppress the duplicate player label');
+fakeMedia.publishTrack(flowerTrack);
+
 fakeTasks.add({ id: 'download:1', title: 'Download.iso', progress: 0.5, state: 'running' });
 assert(mediaIndicator._labelText === '50%', 'active file transfer should take priority over the media label');
 assert(mediaIndicator._statusIconWidget.icon_name === 'content-loading-symbolic', 'file task should restore its task icon');

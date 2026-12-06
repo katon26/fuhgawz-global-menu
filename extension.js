@@ -22,6 +22,7 @@ import { HoverSubMenuMenuItem } from './src/hoverSubMenu.js';
 import { TaskManager } from './src/taskManager.js';
 import { MediaManager } from './src/mediaManager.js';
 import { TaskIndicatorButton } from './src/taskIndicatorButton.js';
+import { bindPanelScrollActor } from './src/panelScrollBinding.js';
 
 // ── D-Bus Interface XML ──────────────────────────────────────────────────────
 
@@ -2415,6 +2416,7 @@ class FUHGlobeGlobalMenu {
             probeScriptPath: GLib.build_filenamev([this._extensionPath, 'bin', 'gm-fileops-probe']),
         });
         this._mediaManager = new MediaManager(this._settings);
+        this._panelScrollCleanup = bindPanelScrollActor(Main.panel?._leftBox, event => this.handlePanelScroll(event));
 
         // Initialize persistent zero-churn button pool
         this._initButtonPool();
@@ -3473,6 +3475,8 @@ class FUHGlobeGlobalMenu {
     // ── Teardown ─────────────────────────────────────────────────────────
 
     destroy() {
+        this._panelScrollCleanup?.();
+        this._panelScrollCleanup = null;
         if (this._updatePendingId) {
             GLib.source_remove(this._updatePendingId);
             this._updatePendingId = 0;

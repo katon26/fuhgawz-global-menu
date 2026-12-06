@@ -156,6 +156,12 @@ assert(extensionCode.includes("import { MediaManager } from './src/mediaManager.
     'extension.js must import MediaManager');
 assert(extensionCode.includes("import { TaskIndicatorButton } from './src/taskIndicatorButton.js'"),
     'extension.js must import TaskIndicatorButton');
+assert(extensionCode.includes("import { bindPanelScrollActor } from './src/panelScrollBinding.js'"),
+    'extension.js must import the persistent panel scroll binding');
+assert(extensionCode.includes('Main.panel?._leftBox') && extensionCode.includes('bindPanelScrollActor('),
+    'extension.js must bind panel scrolling to Main.panel._leftBox independently of AppMenuButton');
+assert(extensionCode.includes('this._panelScrollCleanup?.()') || extensionCode.includes('this._panelScrollCleanup()'),
+    'extension.js destroy must tear down the left panel scroll binding');
 
 // Verify extension.js constructor initializes TaskManager with the isolated
 // probe helper script (AT-SPI must never run inside the shell process)

@@ -670,9 +670,12 @@ class BaseIndicatorLogic {
             player = playerTitle(track.playerName || track.player || '', track.identity, track.desktopEntry);
         }
         const state = this._mediaPlaybackStatus === 'Playing' ? '▶' : '⏸';
-        const title = String(track.title || 'Unknown track');
+        const hasTrackTitle = Boolean(track.title && track.title !== 'Unknown Title');
+        const title = String(hasTrackTitle ? track.title : player || 'Media Player');
         const artist = String(track.artist || '');
-        this._labelText = `${player} • ${state} ${title}${artist ? ` - ${artist}` : ''}`;
+        this._labelText = hasTrackTitle
+            ? `${player} • ${state} ${title}${artist ? ` - ${artist}` : ''}`
+            : `${player} • ${state}`;
         this._expandedText = '';
         this._isMediaDisplay = true;
         if (!this._isHidden)
@@ -3608,18 +3611,19 @@ class BaseIndicatorLogic {
                 this._mediaChip.visible = true;
 
                 const track = this._mediaTrack;
-                const title = String(track?.title || 'Unknown track');
+                let player = track?.playerTitle;
+                if (!player || /(^|\b|_|-|:)instance[\d\-_() ]*($|\b|_|-|:)/i.test(player)) {
+                    player = playerTitle(track?.playerName || track?.player || '', track?.identity, track?.desktopEntry);
+                }
+                const hasTrackTitle = Boolean(track?.title && track.title !== 'Unknown Title');
+                const title = String(hasTrackTitle ? track.title : player || 'Media Player');
                 if (this._mediaTitleLabel) {
                     this._mediaTitleLabel.text = title;
                 }
                 this._mediaChip.accessible_name = `Open media controls for ${title}`;
 
-                let player = track?.playerTitle;
-                if (!player || /(^|\b|_|-|:)instance[\d\-_() ]*($|\b|_|-|:)/i.test(player)) {
-                    player = playerTitle(track?.playerName || track?.player || '', track?.identity, track?.desktopEntry);
-                }
                 if (this._mediaAppLabel) {
-                    this._mediaAppLabel.text = player || 'Media Player';
+                    this._mediaAppLabel.text = hasTrackTitle ? player || 'Media Player' : '';
                 }
 
                 let timeLeft = '0:00';
