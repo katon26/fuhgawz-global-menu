@@ -26,6 +26,11 @@
       <summary>Menu item padding</summary>
       <description>Horizontal padding in pixels for top bar menu items.</description>
     </key>
+    <key name="enable-panel-scroll" type="b">
+      <default>true</default>
+      <summary>Enable panel view scrolling</summary>
+      <description>Scroll on the left side of the top panel to switch between the global menu, live activity, and selected Vitals sensors, even when no application or system logo menu is open.</description>
+    </key>
     <key name="enable-system-menu" type="b">
       <default>true</default>
       <summary>Enable System Logo Menu</summary>

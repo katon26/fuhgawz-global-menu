@@ -22,7 +22,7 @@ import { HoverSubMenuMenuItem } from './src/hoverSubMenu.js';
 import { TaskManager } from './src/taskManager.js';
 import { MediaManager } from './src/mediaManager.js';
 import { TaskIndicatorButton } from './src/taskIndicatorButton.js';
-import { bindPanelScrollActor } from './src/panelScrollBinding.js';
+import { bindPanelScrollCapture, isPanelMenuScrollEvent } from './src/panelScrollBinding.js';
 
 // ── D-Bus Interface XML ──────────────────────────────────────────────────────
 
@@ -391,7 +391,7 @@ class AppMenuButton extends PanelMenu.Button {
         const tracker = Shell.WindowTracker.get_default();
         const app = tracker ? tracker.focus_app : null;
 
-        if (app) {
+        if (app && metaWindow) {
             try {
                 this._icon = app.create_icon_texture(16);
                 if (this._icon) this._box.add_child(this._icon);
@@ -403,13 +403,18 @@ class AppMenuButton extends PanelMenu.Button {
 
         let appLabel = this._resolveAppLabel(metaWindow, profile, app);
         this.accessible_name = appLabel || _('Application Menu');
+        this.tooltip_text = _('Scroll to switch between the application menu, live activity, and system metrics');
 
         this._label = new St.Label({
             text: appLabel,
             style_class: 'fuhgawz-app-title',
             y_align: Clutter.ActorAlign.CENTER,
+            visible: Boolean(metaWindow),
         });
         this._box.add_child(this._label);
+        if (!metaWindow)
+            this._label.hide();
+
         this.add_child(this._box);
 
         this._taskIndicator = null;
@@ -542,6 +547,14 @@ class AppMenuButton extends PanelMenu.Button {
         this._idleRevealed = true;
         this._idleInitialised = false;
         this._idleRevealMs = 180;
+        this._panelView = 'menu';
+
+        this.connect('scroll-event', (_actor, event) => {
+            return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
+        });
+        this.menu?.actor?.connect('scroll-event', (_actor, event) => {
+            return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
+        });
 
         this.connect('enter-event', () => {
             if (!this._hasIndicatorEnterHandler) {
@@ -570,28 +583,28 @@ class AppMenuButton extends PanelMenu.Button {
     setIdleRevealed(revealed, { animate = true, force = false } = {}) {
         if (this._destroyed)
             return;
-        const next = Boolean(revealed);
+        // Alternative panel views own this reserved area until the user
+        // scrolls back to the application menu.
+        const next = this._panelView === 'menu' && Boolean(revealed);
         if (!force && this._idleRevealed === next && this._idleInitialised)
             return;
         this._idleRevealed = next;
         this._idleInitialised = true;
 
         const duration = next ? this._idleRevealMs : Math.round(this._idleRevealMs * 0.6);
+        const alternateView = this._panelView !== 'menu';
 
-        // 1. AppMenuButton label & icon must NEVER fade or collapse.
-        // The application title and icon identify the active application in the top bar.
+        // Keep the app identity independent of whichever scroll mode owns the
+        // menu-list area; only that list and its reserved slots are hidden.
         if (this._label) {
             this._label.remove_all_transitions?.();
             this._label.opacity = 255;
-            this._label.visible = true;
-            this._label.show?.();
         }
         if (this._icon) {
             this._icon.remove_all_transitions?.();
             this._icon.opacity = 255;
-            this._icon.visible = true;
-            this._icon.show?.();
         }
+        this._syncPanelHostVisibility();
 
         // 2. Global Menu Button Pool (PooledMenuButtons File, Edit, View, etc.)
         const pool = this._globalMenu?._buttonPool || [];
@@ -601,6 +614,12 @@ class AppMenuButton extends PanelMenu.Button {
             const slot = pool[i];
             if (!slot) continue;
             slot.remove_all_transitions?.();
+            if (alternateView) {
+                slot.opacity = 0;
+                slot.visible = false;
+                slot.hide?.();
+                continue;
+            }
             const isActive = i < activeCount && slot._mode !== null;
             if (!isActive) {
                 slot.visible = false;
@@ -627,6 +646,12 @@ class AppMenuButton extends PanelMenu.Button {
         for (const slot of overflow) {
             if (!slot) continue;
             slot.remove_all_transitions?.();
+            if (alternateView) {
+                slot.opacity = 0;
+                slot.visible = false;
+                slot.hide?.();
+                continue;
+            }
             slot.visible = true;
             slot.show?.();
             if (!animate) {
@@ -666,6 +691,51 @@ class AppMenuButton extends PanelMenu.Button {
 
     isIdleRevealed() {
         return this._idleRevealed;
+    }
+
+    setPanelView(view) {
+        this._panelView = view;
+        this._syncPanelHostVisibility();
+        if (view === 'menu') {
+            if (this._taskIndicator?._syncMenuZone)
+                this._taskIndicator._syncMenuZone();
+            else
+                this.setIdleRevealed(true, { animate: true, force: true });
+            // Alternate views hide menu actors outright. Re-show them even if
+            // the logical idle state was already false while that view owned
+            // the panel slot.
+            this.setIdleRevealed(this._idleRevealed, { animate: false, force: true });
+        } else {
+            this.setIdleRevealed(false, { animate: true, force: true });
+        }
+    }
+
+    _syncPanelHostVisibility() {
+        const hasWindow = Boolean(this._window);
+        // App identity is a persistent panel entity, not one of the scroll
+        // modes. The menu list, MPRIS indicator, and system metrics each own
+        // their separate slots and visibility lifecycle.
+        const showAppIdentity = hasWindow;
+
+        if (this._label) {
+            this._label.visible = showAppIdentity;
+            if (showAppIdentity)
+                this._label.show();
+            else
+                this._label.hide();
+        }
+        if (this._icon) {
+            this._icon.visible = showAppIdentity;
+            if (showAppIdentity)
+                this._icon.show?.();
+            else
+                this._icon.hide?.();
+        }
+
+        if (showAppIdentity)
+            this.show();
+        else
+            this.hide();
     }
 
     setIdleRevealDuration(ms) {
@@ -804,6 +874,32 @@ class AppMenuButton extends PanelMenu.Button {
         return metaWindow ? _('Application') : _('Desktop');
     }
 
+    clearWindow() {
+        this._window = null;
+        this._profile = null;
+        this._dispatcher = null;
+
+        if (this._icon) {
+            try {
+                this._box.remove_child(this._icon);
+                this._icon.destroy();
+            } catch (e) {}
+            this._icon = null;
+        }
+
+        if (this._label) {
+            this._label.set_text('');
+            this._label.opacity = 255;
+            this._label.visible = false;
+            this._label.hide();
+        }
+        this.accessible_name = _('Application Menu');
+        this.menu?.removeAll?.();
+        this._syncPanelHostVisibility();
+        this._ensureIndicatorAtEnd();
+        this.setIdleRevealed(true, { animate: false, force: true });
+    }
+
     updateForWindow(metaWindow, profile = null, dispatcher = null) {
         this._window = metaWindow;
         this._profile = profile;
@@ -820,7 +916,7 @@ class AppMenuButton extends PanelMenu.Button {
         const tracker = Shell.WindowTracker.get_default();
         const app = tracker ? tracker.focus_app : null;
 
-        if (app) {
+        if (app && metaWindow) {
             try {
                 this._icon = app.create_icon_texture(16);
                 if (this._icon) this._box.insert_child_at_index(this._icon, 0);
@@ -834,6 +930,11 @@ class AppMenuButton extends PanelMenu.Button {
         this.accessible_name = appLabel || _('Application Menu');
         if (this._label) {
             this._label.set_text(appLabel);
+            this._label.visible = Boolean(metaWindow);
+            if (metaWindow)
+                this._label.show();
+            else
+                this._label.hide();
         }
 
         if (this.menu) {
@@ -841,11 +942,7 @@ class AppMenuButton extends PanelMenu.Button {
         }
         this._buildMenu(appLabel);
 
-        if (metaWindow) {
-            this.show();
-        } else {
-            this.hide();
-        }
+        this._syncPanelHostVisibility();
         this._ensureIndicatorAtEnd();
 
         if (this._taskIndicator?.hasLiveIndicator?.() && !this._taskIndicator?._isPointerInZone) {
@@ -869,14 +966,11 @@ class AppMenuButton extends PanelMenu.Button {
 
         if (this._label) {
             this._label.opacity = 255;
-            this._label.visible = true;
-            this._label.show?.();
         }
         if (this._icon) {
             this._icon.opacity = 255;
-            this._icon.visible = true;
-            this._icon.show?.();
         }
+        this._syncPanelHostVisibility();
 
         if (!this._taskIndicator?.hasLiveIndicator?.() && !this._idleRevealed) {
             this.setIdleRevealed(true, { animate: false, force: true });
@@ -2104,6 +2198,58 @@ class GtkMenuButton extends PanelMenu.Button {
     }
 });
 
+const SystemMetricsIndicator = GObject.registerClass(
+class SystemMetricsIndicator extends PanelMenu.Button {
+    _init(globalMenu) {
+        super._init(0.0, 'FUHGlobeSystemMetricsIndicator');
+        this._globalMenu = globalMenu;
+        this._panelView = 'menu';
+        this.add_style_class_name('fuhgawz-panel-button');
+        this.add_style_class_name('fuhgawz-system-metrics-indicator');
+
+        const box = new St.BoxLayout({
+            style_class: 'panel-status-menu-box fuhgawz-menu-box',
+        });
+        this._label = new St.Label({
+            text: _('System metrics unavailable'),
+            style_class: 'fuhgawz-panel-metrics-label',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        box.add_child(this._label);
+        this.add_child(box);
+        this.accessible_name = this._label.get_text();
+        this.hide();
+        this.visible = false;
+
+        // This is a passive panel section; prevent the default empty popup.
+        if (this._clickGesture && typeof this.remove_action === 'function') {
+            try {
+                this.remove_action(this._clickGesture);
+            } catch (error) {}
+            this._clickGesture = null;
+        }
+        this.connect('scroll-event', (_actor, event) => {
+            return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
+        });
+    }
+
+    setText(text) {
+        this._label.set_text(text);
+        this._label.accessible_name = text;
+        this.accessible_name = text;
+    }
+
+    setPanelView(view) {
+        this._panelView = view;
+        const visible = view === 'vitals';
+        this.visible = visible;
+        if (visible)
+            this.show();
+        else
+            this.hide();
+    }
+});
+
 // ── Persistent Pooled Menu Button ───────────────────────────────────────────
 //
 // Reusable top panel menu button slot. Kept permanently allocated in Main.panel._leftBox
@@ -2178,6 +2324,13 @@ class PooledMenuButton extends PanelMenu.Button {
             this._globalMenu?._taskIndicator?.onMenuZoneLeave?.();
         });
 
+        this.connect('scroll-event', (_actor, event) => {
+            return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
+        });
+        this.menu?.actor?.connect('scroll-event', (_actor, event) => {
+            return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
+        });
+
         this.hide();
     }
 
@@ -2190,6 +2343,17 @@ class PooledMenuButton extends PanelMenu.Button {
     }
 
     _applyIdleVisibility() {
+        const visibleLabel = String(this._labelWidget?.get_text?.() ?? '').trim();
+        if (!visibleLabel) {
+            this.reset();
+            return;
+        }
+        if (this._globalMenu?._appMenuButton?._panelView !== 'menu') {
+            this.opacity = 0;
+            this.visible = false;
+            this.hide();
+            return;
+        }
         if (this._globalMenu?._appMenuButton && typeof this._globalMenu._appMenuButton.isIdleRevealed === 'function') {
             const revealed = this._globalMenu._appMenuButton.isIdleRevealed();
             this.opacity = revealed ? 255 : 0;
@@ -2382,6 +2546,14 @@ class FUHGlobeGlobalMenu {
         this._extensionPath = extensionPath;
         this._extension = extension;
 
+        this._panelView = 'menu';
+        this._lastPanelScrollAt = 0;
+        this._cpuSampleTimerId = 0;
+        this._cpuTotalTicks = null;
+        this._cpuIdleTicks = null;
+        this._panelScrollSettingsId = 0;
+        this._systemMetricsIndicator = null;
+
         // Monotonically increasing counter for unique status area names
         this._nextId = 0;
 
@@ -2416,10 +2588,28 @@ class FUHGlobeGlobalMenu {
             probeScriptPath: GLib.build_filenamev([this._extensionPath, 'bin', 'gm-fileops-probe']),
         });
         this._mediaManager = new MediaManager(this._settings);
-        this._panelScrollCleanup = bindPanelScrollActor(Main.panel?._leftBox, event => this.handlePanelScroll(event));
+        // Capture before hit testing so wheel cycling works on the empty panel
+        // surface even when the optional System Menu logo is disabled.
+        this._panelScrollCleanup = bindPanelScrollCapture(
+            global.stage,
+            event => this.handlePanelScroll(event)
+        );
 
         // Initialize persistent zero-churn button pool
         this._initButtonPool();
+
+        if (this._settings) {
+            this._panelScrollSettingsId = this._settings.connect('changed::enable-panel-scroll', () => {
+                const enabled = this._settings.get_boolean('enable-panel-scroll');
+                if (this._appMenuButton) {
+                    this._appMenuButton.tooltip_text = enabled
+                        ? _('Scroll to switch between the application menu, live activity, and system metrics')
+                        : _('Panel view scrolling is disabled in preferences');
+                }
+                if (!enabled && this._panelView !== 'menu')
+                    this.setPanelView('menu');
+            });
+        }
 
         // Start the registrar service
         this._registrar = new DBusMenuRegistrar(() => this._scheduleUpdate());
@@ -2452,6 +2642,8 @@ class FUHGlobeGlobalMenu {
         // AppMenuButton allocated permanently at position 1 (after Activities at 0)
         this._appMenuButton = new AppMenuButton(null, null, this._virtualKeyboard);
         this._appMenuButton._globalMenu = this;
+        if (this._settings && !this._settings.get_boolean('enable-panel-scroll'))
+            this._appMenuButton.tooltip_text = _('Panel view scrolling is disabled in preferences');
         try {
             Main.panel.addToStatusArea('fuhgawz-app-menu', this._appMenuButton, 1, 'left');
         } catch (e) {
@@ -2479,12 +2671,210 @@ class FUHGlobeGlobalMenu {
         this._taskIndicator = new TaskIndicatorButton(this._settings, this._taskManager, {
             mediaManager: this._mediaManager,
         });
+        this._taskIndicator._globalMenu = this;
+        this._taskIndicator.connect?.('scroll-event', (_actor, event) => {
+            return this.handlePanelScroll(event);
+        });
         if (this._appMenuButton) {
             this._appMenuButton._taskIndicator = this._taskIndicator;
         }
         this._taskIndicator.bindToAppMenu(this._appMenuButton);
+        this._appMenuButton.setPanelView('menu');
+        this._taskIndicator.setPanelView?.('menu');
         if (placement !== 'unified') {
             this._taskIndicator.setPlacement(placement);
+        }
+
+        this._systemMetricsIndicator = new SystemMetricsIndicator(this);
+        const leftChildren = Main.panel?._leftBox?.get_children?.() ?? [];
+        try {
+            Main.panel.addToStatusArea(
+                'fuhgawz-system-metrics',
+                this._systemMetricsIndicator,
+                leftChildren.length,
+                'left'
+            );
+        } catch (error) {
+            console.error(`FUHGlobe: Failed to register system metrics indicator: ${error}`);
+        }
+        this._systemMetricsIndicator.setPanelView('menu');
+    }
+
+    handlePanelScroll(event) {
+        let eventType;
+        try { eventType = event?.type?.() ?? event?.type; } catch (e) {}
+        if (eventType !== Clutter.EventType.SCROLL)
+            return Clutter.EVENT_PROPAGATE;
+        if (!this._settings?.get_boolean('enable-panel-scroll'))
+            return Clutter.EVENT_PROPAGATE;
+        if (!this._isPanelScrollZone(event))
+            return Clutter.EVENT_PROPAGATE;
+        if (this._taskIndicator?.isCardOpen?.())
+            return Clutter.EVENT_PROPAGATE;
+
+        let direction;
+        try { direction = event?.get_scroll_direction?.(); } catch (e) {}
+        if (direction !== Clutter.ScrollDirection.UP && direction !== Clutter.ScrollDirection.DOWN)
+            return Clutter.EVENT_PROPAGATE;
+
+        const now = GLib.get_monotonic_time();
+        if (now - this._lastPanelScrollAt < 120_000)
+            return Clutter.EVENT_STOP;
+        this._lastPanelScrollAt = now;
+
+        const views = ['menu', 'activity', 'vitals'];
+        const current = Math.max(0, views.indexOf(this._panelView));
+        const step = direction === Clutter.ScrollDirection.DOWN ? 1 : -1;
+        const next = (current + step + views.length) % views.length;
+        this.setPanelView(views[next]);
+        return Clutter.EVENT_STOP;
+    }
+
+    _isPanelScrollZone(event) {
+        let pointerCoordinates = null;
+        try {
+            const [x, y] = global.get_pointer?.() ?? [];
+            if (Number.isFinite(Number(x)) && Number.isFinite(Number(y)))
+                pointerCoordinates = [Number(x), Number(y)];
+        } catch (e) {}
+        return isPanelMenuScrollEvent(Main.panel, event, pointerCoordinates);
+    }
+
+    setPanelView(view) {
+        if (!['menu', 'activity', 'vitals'].includes(view) || this._panelView === view)
+            return;
+        this._closeMenuPopups();
+        this._panelView = view;
+        this._appMenuButton?.setPanelView(view);
+        if (view === 'vitals') {
+            this._taskIndicator?.setPanelView?.(view);
+            this._systemMetricsIndicator?.setPanelView(view);
+        } else {
+            this._systemMetricsIndicator?.setPanelView(view);
+            this._taskIndicator?.setPanelView?.(view);
+        }
+
+        if (view === 'vitals') {
+            this._systemMetricsIndicator?.setText(_('CPU —'));
+            this._refreshSystemMetrics();
+            if (!this._cpuSampleTimerId) {
+                this._cpuSampleTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1200, () => {
+                    if (this._panelView !== 'vitals') {
+                        this._cpuSampleTimerId = 0;
+                        return GLib.SOURCE_REMOVE;
+                    }
+                    this._refreshSystemMetrics();
+                    return GLib.SOURCE_CONTINUE;
+                });
+            }
+        } else if (this._cpuSampleTimerId) {
+            GLib.source_remove(this._cpuSampleTimerId);
+            this._cpuSampleTimerId = 0;
+        }
+    }
+
+    _closeMenuPopups() {
+        const buttons = [
+            this._appMenuButton,
+            ...(this._buttonPool || []),
+            ...(this._overflowButtons || []),
+        ];
+        for (const button of buttons) {
+            if (!button?.menu?.isOpen)
+                continue;
+            try {
+                button.menu.close(BoxPointer.PopupAnimation.NONE);
+            } catch (error) {
+                // A menu can be destroyed during an app focus change.
+            }
+        }
+    }
+
+    _refreshSystemMetrics() {
+        if (this._panelView !== 'vitals' || !this._systemMetricsIndicator)
+            return;
+        const vitalsText = this._readVitalsMetrics();
+        if (vitalsText) {
+            this._systemMetricsIndicator.setText(vitalsText);
+            return;
+        }
+        this._sampleCpuFallback();
+    }
+
+    _readVitalsMetrics() {
+        try {
+            // Vitals currently exposes its live, already-formatted panel values
+            // through its status-area button. Mirror the selected panel sensors
+            // so this view uses the user's Vitals configuration and polling.
+            const vitals = Main.panel?.statusArea?.vitalsMenu;
+            if (!vitals?._settings || !vitals?._hotLabels || !vitals?._sensorMenuItems)
+                return null;
+
+            const selected = vitals._settings.get_strv('hot-sensors');
+            const labels = {
+                processor: _('CPU'),
+                gpu: _('GPU'),
+                temperature: _('Temp'),
+                fan: _('Fan'),
+                memory: _('Memory'),
+                system: _('System'),
+                network: _('Network'),
+                storage: _('Disk'),
+                battery: _('Battery'),
+                voltage: _('Voltage'),
+            };
+            const metrics = [];
+            for (const key of selected) {
+                const panelLabel = vitals._hotLabels[key];
+                const row = vitals._sensorMenuItems[key];
+                const value = panelLabel?.get_text?.() ?? row?.value;
+                if (!value || value === '…' || value === '...')
+                    continue;
+
+                const parts = key.replace(/^_+|_+$/g, '').split('_');
+                const group = (parts[0] || '').replace(/#\d+$/, '');
+                const groupLabel = labels[group] || '';
+                const sensorLabel = String(row?.label || parts.slice(1).join(' ') || groupLabel).trim();
+                let heading = sensorLabel;
+                if (groupLabel && /^usage$/i.test(sensorLabel) && ['processor', 'gpu'].includes(group)) {
+                    heading = groupLabel;
+                } else if (groupLabel && !sensorLabel.toLowerCase().startsWith(groupLabel.toLowerCase())) {
+                    heading = `${groupLabel} ${sensorLabel}`;
+                }
+                metrics.push(`${heading} ${value}`.trim());
+                if (metrics.length >= 3)
+                    break;
+            }
+            return metrics.length > 0 ? metrics.join(' · ') : null;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    _sampleCpuFallback() {
+        try {
+            const [ok, bytes] = GLib.file_get_contents('/proc/stat');
+            if (!ok)
+                throw new Error('Unable to read /proc/stat');
+            const line = new TextDecoder().decode(bytes).split('\n', 1)[0] || '';
+            const fields = line.trim().split(/\s+/).slice(1, 9).map(value => Number.parseInt(value, 10) || 0);
+            if (fields.length < 5)
+                throw new Error('Invalid /proc/stat CPU line');
+            const total = fields.reduce((sum, value) => sum + value, 0);
+            const idle = fields[3] + fields[4];
+            if (this._cpuTotalTicks !== null) {
+                const totalDelta = total - this._cpuTotalTicks;
+                const idleDelta = idle - this._cpuIdleTicks;
+                if (totalDelta > 0) {
+                    const percent = Math.max(0, Math.min(100, Math.round((1 - idleDelta / totalDelta) * 100)));
+                    const text = `${_('CPU')} ${percent}%`;
+                    this._systemMetricsIndicator?.setText(text);
+                }
+            }
+            this._cpuTotalTicks = total;
+            this._cpuIdleTicks = idle;
+        } catch (error) {
+            this._systemMetricsIndicator?.setText(_('CPU unavailable'));
         }
     }
 
@@ -2507,9 +2897,15 @@ class FUHGlobeGlobalMenu {
         }
         if (this._appMenuButton && typeof this._appMenuButton.isIdleRevealed === 'function') {
             const revealed = this._appMenuButton.isIdleRevealed();
-            slot.opacity = revealed ? 255 : 0;
-            slot.visible = true;
-            slot.show?.();
+            if (this._appMenuButton._panelView !== 'menu') {
+                slot.opacity = 0;
+                slot.visible = false;
+                slot.hide?.();
+            } else {
+                slot.opacity = revealed ? 255 : 0;
+                slot.visible = true;
+                slot.show?.();
+            }
         }
         return slot;
     }
@@ -2560,9 +2956,7 @@ class FUHGlobeGlobalMenu {
 
     _clearButtons() {
         this._resetSlots();
-        if (this._appMenuButton) {
-            this._appMenuButton.hide();
-        }
+        this._appMenuButton?.clearWindow?.();
     }
 
     _removeMenuItemButtons() {
@@ -2685,7 +3079,7 @@ class FUHGlobeGlobalMenu {
         if (!win || this._isDesktopOverlayWindow(win)) {
             this._log(win ? `Skipping desktop overlay window "${win.get_title()}"` : 'No focused window — hiding global menu');
             this._untrackCurrentWindow();
-            if (this._appMenuButton) this._appMenuButton.hide();
+            this._appMenuButton?.clearWindow?.();
             this._resetSlots();
             this._disconnectSources();
             return;
@@ -3477,6 +3871,15 @@ class FUHGlobeGlobalMenu {
     destroy() {
         this._panelScrollCleanup?.();
         this._panelScrollCleanup = null;
+        if (this._cpuSampleTimerId) {
+            GLib.source_remove(this._cpuSampleTimerId);
+            this._cpuSampleTimerId = 0;
+        }
+        if (this._settings && this._panelScrollSettingsId) {
+            this._settings.disconnect(this._panelScrollSettingsId);
+            this._panelScrollSettingsId = 0;
+        }
+
         if (this._updatePendingId) {
             GLib.source_remove(this._updatePendingId);
             this._updatePendingId = 0;
@@ -3495,6 +3898,14 @@ class FUHGlobeGlobalMenu {
         }
         if (Main?.panel?.statusArea?.['fuhgawz-task-indicator']) {
             try { delete Main.panel.statusArea['fuhgawz-task-indicator']; } catch (e) {}
+        }
+
+        if (this._systemMetricsIndicator) {
+            if (Main?.panel?.statusArea?.['fuhgawz-system-metrics'] === this._systemMetricsIndicator) {
+                try { delete Main.panel.statusArea['fuhgawz-system-metrics']; } catch (e) {}
+            }
+            try { this._systemMetricsIndicator.destroy(); } catch (e) {}
+            this._systemMetricsIndicator = null;
         }
 
         if (this._appMenuButton) {

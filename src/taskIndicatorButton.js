@@ -349,6 +349,7 @@ class BaseIndicatorLogic {
 
         this._mode = 'compact';
         this._placement = 'unified';
+        this._configuredPlacement = 'unified';
         this._placementApplied = false;
         this._enabled = true;
         this._activeTask = null;
@@ -385,6 +386,10 @@ class BaseIndicatorLogic {
         this._marqueeWidthPinned = false;
         this._customMenuIdleHide = undefined;
         this._isPointerInZone = false;
+        this._menuZoneBounds = null;
+        this._menuZoneMotionSignalId = 0;
+        this._panelView = 'menu';
+        this._panelViewManaged = false;
         this._menuZonePresentation = 'full';
         this._isHidden = false;
         this._isCompressed = false;
@@ -464,6 +469,7 @@ class BaseIndicatorLogic {
                 const settingPlacement = this._settings.get_string('task-indicator-placement');
                 if (settingPlacement && ['unified', 'standalone'].includes(settingPlacement)) {
                     this._placement = settingPlacement;
+                    this._configuredPlacement = settingPlacement;
                 }
             } catch (e) {}
 
@@ -836,21 +842,30 @@ class BaseIndicatorLogic {
     setPlacement(placement) {
         if (this._destroyed) return;
         if (!['unified', 'standalone'].includes(placement)) return;
-        if (this._placement === placement && this._placementApplied) return;
+        this._configuredPlacement = placement;
+        this._applyPanelViewPlacement();
+    }
+
+    _applyPanelViewPlacement() {
+        const placement = this._panelView === 'activity'
+            ? 'standalone'
+            : this._configuredPlacement;
+        if (this._placement === placement && this._placementApplied)
+            return;
 
         const oldPlacement = this._placement;
         this._placement = placement;
         this._applyPlacement(oldPlacement);
 
-        if (typeof this.emit === 'function') {
+        if (typeof this.emit === 'function')
             this.emit('placement-changed', placement);
-        }
     }
 
     _syncVisibility() {
         this._syncIndicatorDisplay();
         const hasTaskContent = Boolean(this._activeTask || this._isCompleted);
-        const shouldShow = Boolean((this._enabled && hasTaskContent) || this._isMediaDisplay);
+        const viewAllowsIndicator = !this._panelViewManaged || this._panelView === 'activity';
+        const shouldShow = viewAllowsIndicator && Boolean((this._enabled && hasTaskContent) || this._isMediaDisplay);
 
         if (this._placement === 'standalone') {
             if (shouldShow) {
@@ -882,6 +897,7 @@ class BaseIndicatorLogic {
         }
 
         this._syncMenuZone();
+        this._appMenuButton?._syncPanelHostVisibility?.();
     }
 
     _showIndicator() {
@@ -901,9 +917,8 @@ class BaseIndicatorLogic {
                 this.container.hide();
                 this.container.visible = false;
             }
-        } else if (this._appMenuButton && !this._appMenuButton._window && typeof this._appMenuButton.hide === 'function') {
-            this._appMenuButton.hide();
         }
+        this._appMenuButton?._syncPanelHostVisibility?.();
     }
 
     _applyPlacement(oldPlacement = null) {
@@ -1727,6 +1742,11 @@ class BaseIndicatorLogic {
             }
         }
 
+        // A selected status view stays visible after the pointer leaves; only
+        // its hover cards and dropdowns follow pointer state.
+        if (this._panelView !== 'menu')
+            return;
+
         // 2. If pointer is still in menu zone, over indicator, over card, or dragging/seeking, do not collapse menu zone
         if (this._isPointerInZone || pointerOverIndicator || pointerOverCard || this._isPointerOverDropdown() || isDraggingOrSeeking) return;
         if (this._appMenuButton && typeof this._appMenuButton.isAnyMenuOpen === 'function' && this._appMenuButton.isAnyMenuOpen()) return;
@@ -2487,8 +2507,11 @@ class BaseIndicatorLogic {
      */
     onMenuZoneEnter() {
         if (this._destroyed) return;
+        this._beginMenuZoneTracking();
         this._isPointerInZone = true;
         this._cancelLeaveGraceTimer();
+        if (this._panelView !== 'menu')
+            return;
         this._syncMenuZone();
         if (!this.hasLiveIndicator())
             return;
@@ -2520,8 +2543,11 @@ class BaseIndicatorLogic {
      */
     onAppMenuEnter() {
         if (this._destroyed) return;
+        this._beginMenuZoneTracking();
         this._isPointerInZone = true;
         this._cancelLeaveGraceTimer();
+        if (this._panelView !== 'menu')
+            return;
         this._syncMenuZone();
         const directMediaChipEnter = this._isMediaDisplay && this._isPointerOverMediaChip();
         if (directMediaChipEnter) {
@@ -2613,6 +2639,10 @@ class BaseIndicatorLogic {
      */
     _syncMenuZone() {
         if (this._destroyed) return;
+        if (this._panelView !== 'menu') {
+            this._collapseMenuZone();
+            return;
+        }
         const chipOwnsSlot = this.hasLiveIndicator() &&
             !this._isPointerInZone &&
             !this._isPinned &&
@@ -2623,6 +2653,139 @@ class BaseIndicatorLogic {
             this._collapseMenuZone();
         else
             this._revealMenuZone();
+    }
+
+    setPanelView(view) {
+        if (!['menu', 'activity', 'vitals'].includes(view))
+            return;
+        this._panelViewManaged = true;
+        if (this._panelView === view) {
+            this._syncVisibility();
+            return;
+        }
+        this._panelView = view;
+        this._applyPanelViewPlacement();
+
+        if (view === 'activity') {
+            this._menuZonePresentation = 'full';
+            this._isPointerInZone = false;
+            this._stopMenuZoneTracking();
+            this._cancelLeaveGraceTimer();
+            if (this._isHidden)
+                this.hideChipIn();
+            this._setChipCompressed(false);
+            this._pinChipWidth(false);
+        } else if (view === 'menu') {
+            this._menuZonePresentation = this._isPointerInZone
+                ? (this._hideEnabled ? 'hidden' : 'compact')
+                : 'full';
+            this._applyMenuZonePresentation();
+        } else {
+            this._menuZonePresentation = 'full';
+            this._isPointerInZone = false;
+            this._stopMenuZoneTracking();
+            this._cancelLeaveGraceTimer();
+            if (this._isHidden)
+                this.hideChipIn();
+            this._setChipCompressed(false);
+            this._pinChipWidth(false);
+        }
+
+        this._updateUiComponents();
+        this._syncVisibility();
+        this._syncMenuZone();
+    }
+
+    _beginMenuZoneTracking() {
+        const currentBounds = this._captureMenuZoneBounds();
+        if (currentBounds) {
+            if (!this._menuZoneBounds) {
+                this._menuZoneBounds = currentBounds;
+            } else {
+                this._menuZoneBounds = {
+                    left: Math.min(this._menuZoneBounds.left, currentBounds.left),
+                    top: Math.min(this._menuZoneBounds.top, currentBounds.top),
+                    right: Math.max(this._menuZoneBounds.right, currentBounds.right),
+                    bottom: Math.max(this._menuZoneBounds.bottom, currentBounds.bottom),
+                };
+            }
+        }
+        if (!this._menuZoneBounds || this._menuZoneMotionSignalId || typeof global === 'undefined' || !global.stage?.connect)
+            return;
+        try {
+            this._menuZoneMotionSignalId = global.stage.connect('motion-event', (_stage, event) => {
+                let x = -1;
+                let y = -1;
+                try {
+                    const coords = event?.get_coords?.();
+                    x = coords?.[0] ?? -1;
+                    y = coords?.[1] ?? -1;
+                } catch (e) {}
+                if (x < 0 || y < 0) {
+                    try { [x, y] = global.get_pointer(); } catch (e) {}
+                }
+                if (!this._pointInsideMenuZoneBounds(x, y)) {
+                    this._isPointerInZone = false;
+                    this._stopMenuZoneTracking();
+                    this.onPointerLeave();
+                }
+                return Clutter?.EVENT_PROPAGATE ?? false;
+            });
+        } catch (e) {
+            this._menuZoneMotionSignalId = 0;
+        }
+    }
+
+    _captureMenuZoneBounds() {
+        const globalMenu = this._appMenuButton?._globalMenu;
+        const activeCount = globalMenu?._activeSlotIndex ?? 0;
+        const actors = [this._appMenuButton];
+        for (const slot of (globalMenu?._buttonPool || []).slice(0, activeCount))
+            actors.push(slot);
+        actors.push(...(globalMenu?._overflowButtons || []));
+
+        let left = Infinity;
+        let top = Infinity;
+        let right = -Infinity;
+        let bottom = -Infinity;
+        for (const actor of actors.filter(Boolean)) {
+            try {
+                const [x, y] = actor.get_transformed_position();
+                const [width, height] = actor.get_transformed_size();
+                if (width <= 0 || height <= 0)
+                    continue;
+                left = Math.min(left, x);
+                top = Math.min(top, y);
+                right = Math.max(right, x + width);
+                bottom = Math.max(bottom, y + height);
+            } catch (e) {}
+        }
+        if (!Number.isFinite(left))
+            return null;
+        const padding = 12;
+        return { left: left - padding, top: top - padding, right: right + padding, bottom: bottom + padding };
+    }
+
+    _pointInsideMenuZoneBounds(px = null, py = null) {
+        if (!this._menuZoneBounds)
+            return false;
+        let x = px;
+        let y = py;
+        if (x === null || y === null || x < 0 || y < 0) {
+            if (typeof global === 'undefined' || !global.get_pointer)
+                return false;
+            try { [x, y] = global.get_pointer(); } catch (e) { return false; }
+        }
+        const bounds = this._menuZoneBounds;
+        return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+    }
+
+    _stopMenuZoneTracking() {
+        if (this._menuZoneMotionSignalId && typeof global !== 'undefined' && global.stage) {
+            try { global.stage.disconnect(this._menuZoneMotionSignalId); } catch (e) {}
+            this._menuZoneMotionSignalId = 0;
+        }
+        this._menuZoneBounds = null;
     }
 
     /**
@@ -2669,7 +2832,22 @@ class BaseIndicatorLogic {
 
     onMenuZoneLeave(options = {}) {
         if (this._destroyed || this._isPinned) return;
+
+        // A width transition can move sibling panel buttons away from a
+        // stationary pointer. Treat that as one continuous hover zone until
+        // the pointer actually leaves the area captured on entry.
+        if (this._pointInsideMenuZoneBounds()) {
+            this._isPointerInZone = true;
+            this._cancelLeaveGraceTimer();
+            return;
+        }
+
         this._isPointerInZone = false;
+        this._stopMenuZoneTracking();
+        if (this._panelView !== 'menu') {
+            this._cancelLeaveGraceTimer();
+            return;
+        }
         if (this.hasLiveIndicator()) {
             // A leave can be immediately followed by the other sibling's
             // enter-event. Let the grace handler prove the combined zone was
@@ -3869,6 +4047,16 @@ class BaseIndicatorLogic {
                 }
             }
         }
+        if (this._panelView === 'vitals' || (this._panelView === 'activity' && !this.hasLiveIndicator())) {
+            this.opacity = 0;
+            this.visible = false;
+            this.hide?.();
+        } else if (this._panelView === 'activity' ||
+            (this._panelView === 'menu' && this.hasLiveIndicator() && !this._isHidden)) {
+            this.opacity = 255;
+            this.visible = true;
+            this.show?.();
+        }
         this._updateAccessibleName();
     }
 
@@ -4032,6 +4220,7 @@ class BaseIndicatorLogic {
     _destroyIndicator() {
         if (this._destroyed) return;
         this._destroyed = true;
+        this._stopMenuZoneTracking();
         this._stopMediaTimeTimer();
         this._stopMediaMarquee();
         this._cancelCardDwellTimer();

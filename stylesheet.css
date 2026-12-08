@@ -13,6 +13,11 @@
     margin-left: 2px;
 }
 
+.fuhgawz-panel-metrics-label {
+    font-variant: tabular-nums;
+    max-width: 34em;
+}
+
 .fuhgawz-menu-box {
     spacing: 6px;
 }

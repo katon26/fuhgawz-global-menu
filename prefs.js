@@ -352,6 +352,18 @@ function createGlobalMenuPage(settings, gettextFunc) {
     );
     generalGroup.add(hoverSubmenusRow);
 
+    const panelScrollRow = new Adw.SwitchRow({
+        title: gettextFunc('Scroll to Switch Panel Views'),
+        subtitle: gettextFunc('Use the mouse wheel on the left side of the top panel to switch views, even when no app or system logo menu is open.'),
+    });
+    settings.bind(
+        'enable-panel-scroll',
+        panelScrollRow,
+        'active',
+        Gio.SettingsBindFlags.DEFAULT
+    );
+    generalGroup.add(panelScrollRow);
+
     // GTK 4 Actions Probe Switch
     const actionsRow = new Adw.SwitchRow({
         title: gettextFunc('Enable GTK 4 Actions Probe'),
