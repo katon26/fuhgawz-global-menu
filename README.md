@@ -12,9 +12,11 @@ I'm just trying to maximize workspace utilization, reclaim some vertical screen,
 ## Features
 
 - **Unified Top Bar Interface:** Brings File, Edit, View, and Help menus directly into the GNOME top bar for active applications with smooth horizontal flyout submenus.
-- **Dynamic Live Activity Indicator:** Monitors active Nautilus file copy telemetry and universal MPRIS media players with dedicated player priority (Spotify, VLC, browser tabs).
+- **4-Mode Scrollable Panel Views:** Scroll over the left side of the top bar (even with no app focused or System Menu disabled) to cycle cleanly through **Global Menu**, **MPRIS Media**, **Live Tasks**, and **System Metrics** while keeping the focused application identity persistent, with clear empty-state pills (`No media activity` / `No active tasks`) when idle.
+- **Strict Isolation & Hybrid Unified Panel Modes:** Choose between **Strict Isolation** (Global Menu hides live media/tasks so each scrolled mode owns its slot cleanly) and **Hybrid Unified** (allows unified or dedicated live indicators and idle menu collapse inside Global Menu mode while scrolled views stay standalone).
+- **Dynamic Live Media & Task Modes:** Dedicated standalone MPRIS media controls (Spotify, VLC, browser tabs) and live task monitoring (Nautilus file transfers, D-Bus task registrations, and foreground commands across single-PID, multi-tab, and IPC-agent Linux terminals such as Ptyxis, GNOME Terminal, Console, Alacritty, Kitty, Foot, WezTerm, Ghostty, and Konsole, including `sudo` wrapper unwrapping).
+- **Native System Metrics Pill:** Built-in, Vitals-independent sensor discovery over read-only procfs/sysfs (CPU, memory, load, network/disk rates, storage, battery, GPU, and hwmon temperatures/fans/voltages) rendered in a compact 1–3 sensor capsule pill (defaults to CPU, Memory, and 1-minute Load).
 - **Interactive Waveform Scrubbing:** Real-time Cairo wave equalizer with direct seek scrubbing, elapsed/total playback time display, and album art caching.
-- **Idle Global Menu Collapse:** Automatically collapses the application menu into the live indicator while idle, smoothly expanding on pointer hover without panel layout jitter (`menu-hide-when-idle`).
 - **Keyboard Navigation & Floating Popover Pinning:** Inspect media and task status via floating cards with keyboard shortcuts (`F10`, `Esc`).
 - **Dynamic 6-Tier Architecture:** Overcomes modern Wayland and GTK 4 limitations through native GMenuModel, DBusMenu registrar, declarative JSON profiles with dynamic browser bookmark expansion, GTK 4 Action heuristics, and restricted AT-SPI scanning.
 - **Native Libadwaita Preferences:** 3-page configuration dialog (*About*, *Global Menu*, *System Menu*) for animations, layout, visualizer styles, and custom branding.
@@ -28,8 +30,8 @@ I'm just trying to maximize workspace utilization, reclaim some vertical screen,
 | **Open Media Card** | Click the Indicator Chip | Opens a transient floating card without pinning it. |
 | **Dismiss Media Popover** | `Escape` | Closes and unpins the floating media card, returning focus to the panel. |
 | **Seek Playback Position** | Left-Click on Waveform | Instantly seeks the active MPRIS track to the clicked relative position. |
+| **Switch Panel View** | Scroll over the left panel area | Cycle through Global Menu, MPRIS Media, Live Tasks, and System Metrics (`menu` → `mpris` → `tasks` → `metrics`, wheel up reverses). |
 | **Preview Live Indicator** | Hover over Indicator Chip | Previews transfer telemetry or media metadata in the floating card. |
-| **Reveal Idle Menu** | Hover over Menu Zone | Expands the collapsed global menu when idle collapse mode is active. |
 | **Force Quit Window** | `<Alt><Super>Escape` | Interactive application force-quit picker (configurable in preferences). |
 
 ## Installation
@@ -90,7 +92,9 @@ FUHGAWZ Global Menu provides a native 3-page Libadwaita settings dialog:
   - **GTK 4 Actions Probing**: Discover internal action maps for modern headerbar-driven applications.
   - **Declarative Profiles**: Enable Wayland fallback menus for unsupported browsers and editors.
   - **Flyout Submenus**: Toggle horizontal flyouts versus inline nested submenus.
-  - **Idle Menu Collapse (`menu-hide-when-idle`)**: Collapse the app menu into the indicator when inactive to save panel space.
+  - **Scroll to Switch Panel Views (`enable-panel-scroll`)**: Use the mouse wheel or touchpad vertical scroll on the left side of the top panel to cycle between Global Menu, MPRIS Media, Live Tasks, and System Metrics, even when no application or System Menu is open.
+  - **Panel Mode Behavior (`panel-mode-behavior`)**: Switch between **Strict Isolation** and **Hybrid Unified** (controls whether Global Menu mode embeds live indicators and enables idle menu collapse).
+  - **System Metrics (`system-metric-sensors`)**: Select up to 3 native procfs/sysfs sensors for the standalone panel metrics pill (defaults to CPU, Memory, and 1-minute Load; no Vitals dependency).
 - **System Menu**:
   - **Branding Icon**: Customize the top-left system logo button.
   - **Recent Items Sync**: Sync recent desktop documents and completed file transfers.
