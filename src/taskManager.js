@@ -1656,6 +1656,45 @@ export const TaskManager = GObject.registerClass(
             }
         }
 
+        upsertTransientTask(taskSpec) {
+            if (this._destroyed || !taskSpec?.id) return;
+
+            const existing = this._activeTasks.get(taskSpec.id);
+            const task = {
+                id: taskSpec.id,
+                appId: taskSpec.appId || 'terminal',
+                appLabel: taskSpec.appLabel || '',
+                desktopId: taskSpec.desktopId || '',
+                title: taskSpec.title || 'Running',
+                summary: taskSpec.summary || 'Running',
+                progress: Number.isFinite(Number(taskSpec.progress)) ? Number(taskSpec.progress) : 0.0,
+                progressVisible: Boolean(taskSpec.progressVisible),
+                count: Number(taskSpec.count) || 0,
+                countVisible: Boolean(taskSpec.countVisible),
+                indeterminate: taskSpec.indeterminate !== false,
+                source: taskSpec.source || 'terminal',
+                state: taskSpec.state || 'running',
+                startTime: existing?.startTime ?? Date.now(),
+                completedAt: null,
+                canCancel: Boolean(taskSpec.canCancel),
+                uri: taskSpec.uri ?? null,
+                etaText: '',
+                speedText: '',
+                bytesText: '',
+            };
+
+            this._activeTasks.set(task.id, task);
+            this.emit(existing ? 'task-updated' : 'task-added', task);
+        }
+
+        removeTransientTask(taskId) {
+            if (this._destroyed || !taskId) return;
+            if (this._activeTasks.has(taskId)) {
+                this._activeTasks.delete(taskId);
+                this.emit('task-removed', taskId);
+            }
+        }
+
         GetActiveTasks() {
             if (this._destroyed) return '[]';
             const serialized = this.getAllActiveTasks().map(serializeTask);

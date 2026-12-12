@@ -395,7 +395,16 @@ if (hasStDrawingArea) {
                 super._init();
                 this.height = params.height ?? BAR_HEIGHT;
                 this.width = params.width ?? 0;
+                this.visible = params.visible ?? true;
                 this._initLogic(params);
+            }
+
+            show() {
+                this.visible = true;
+            }
+
+            hide() {
+                this.visible = false;
             }
 
             queue_repaint() {
