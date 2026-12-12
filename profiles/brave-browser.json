@@ -65,36 +65,13 @@
       "label": "History",
       "items": [
         { "label": "Open History Page", "shortcut": "Ctrl+H" },
+        { "label": "Tabs from Other Devices...", "url": "brave://history/syncedTabs" },
         { "type": "separator" },
         {
           "label": "Recently Closed",
           "items": [
             { "label": "Reopen Closed Tab", "shortcut": "Ctrl+Shift+T" },
-            { "label": "Reopen Closed Window", "shortcut": "Ctrl+Shift+N" }
-          ]
-        },
-        {
-          "label": "Recent Tabs",
-          "items": [
-            { "label": "Restore Last Session", "shortcut": "Ctrl+Shift+T" },
-            { "type": "separator" },
-            {
-              "label": "GitHub - 2 tabs",
-              "items": [
-                { "label": "Restore 2 tabs", "shortcut": "Ctrl+Shift+T" },
-                { "type": "separator" },
-                { "label": "Pull Requests · my-repo", "url": "https://github.com/pulls" },
-                { "label": "Issues · my-repo", "url": "https://github.com/issues" }
-              ]
-            },
-            { "label": "Settings - About Brave", "url": "brave://settings/help" },
-            { "label": "Brave Help Center", "url": "https://support.brave.app/" }
-          ]
-        },
-        {
-          "label": "Your Devices",
-          "items": [
-            { "label": "No Connected Devices" }
+            { "label": "Browse Full History...", "url": "brave://history" }
           ]
         },
         { "type": "separator" },
@@ -108,15 +85,15 @@
         { "label": "Bookmark All Tabs...", "shortcut": "Ctrl+Shift+D" },
         { "type": "separator" },
         { "label": "Show Bookmarks Bar", "shortcut": "Ctrl+Shift+B" },
-        { "label": "Show Bookmarks in Side Panel" },
+        { "label": "Show Bookmarks in Side Panel", "sensitive": false },
         { "label": "Open Bookmarks Manager", "shortcut": "Ctrl+Shift+O" },
-        { "label": "Import Bookmarks and Settings..." },
+        { "label": "Import Bookmarks and Settings...", "url": "brave://settings/importData" },
         { "type": "separator" },
         {
           "label": "Bookmarks Bar",
           "dynamic": "bookmarks-bar",
           "items": [
-            { "label": "Bookmarks Bar is Empty" }
+            { "label": "Bookmarks Bar is Empty", "sensitive": false }
           ]
         }
       ]
@@ -125,7 +102,7 @@
       "label": "Help",
       "items": [
         { "label": "Brave Help", "shortcut": "F1" },
-        { "label": "Report an Issue..." }
+        { "label": "Report an Issue...", "sensitive": false }
       ]
     }
   ]

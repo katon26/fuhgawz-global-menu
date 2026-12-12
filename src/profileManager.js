@@ -56,19 +56,32 @@ function _resolveBookmarkPaths(browserType = 'brave-browser', customPath = null)
     if (customPath) return [customPath];
 
     const homeDir = GLib.get_home_dir();
+    const userConfigDir = GLib.get_user_config_dir();
+    const defaultConfigDir = GLib.build_filenamev([homeDir, '.config']);
     const typeLower = (browserType || '').toLowerCase();
     const candidatePaths = [];
 
     if (typeLower.includes('brave')) {
+        if (userConfigDir && userConfigDir !== defaultConfigDir) {
+            candidatePaths.push(
+                GLib.build_filenamev([userConfigDir, 'BraveSoftware', 'Brave-Browser', 'Default', 'Bookmarks'])
+            );
+        }
         candidatePaths.push(
-            GLib.build_filenamev([homeDir, '.config', 'BraveSoftware', 'Brave-Browser', 'Default', 'Bookmarks']),
+            GLib.build_filenamev([defaultConfigDir, 'BraveSoftware', 'Brave-Browser', 'Default', 'Bookmarks']),
             GLib.build_filenamev([homeDir, '.var', 'app', 'com.brave.Browser', 'config', 'BraveSoftware', 'Brave-Browser', 'Default', 'Bookmarks']),
             GLib.build_filenamev([homeDir, 'snap', 'brave', 'current', '.config', 'BraveSoftware', 'Brave-Browser', 'Default', 'Bookmarks'])
         );
     } else if (typeLower.includes('chrome') || typeLower.includes('chromium')) {
+        if (userConfigDir && userConfigDir !== defaultConfigDir) {
+            candidatePaths.push(
+                GLib.build_filenamev([userConfigDir, 'google-chrome', 'Default', 'Bookmarks']),
+                GLib.build_filenamev([userConfigDir, 'chromium', 'Default', 'Bookmarks'])
+            );
+        }
         candidatePaths.push(
-            GLib.build_filenamev([homeDir, '.config', 'google-chrome', 'Default', 'Bookmarks']),
-            GLib.build_filenamev([homeDir, '.config', 'chromium', 'Default', 'Bookmarks']),
+            GLib.build_filenamev([defaultConfigDir, 'google-chrome', 'Default', 'Bookmarks']),
+            GLib.build_filenamev([defaultConfigDir, 'chromium', 'Default', 'Bookmarks']),
             GLib.build_filenamev([homeDir, '.var', 'app', 'com.google.Chrome', 'config', 'google-chrome', 'Default', 'Bookmarks']),
             GLib.build_filenamev([homeDir, '.var', 'app', 'org.chromium.Chromium', 'config', 'chromium', 'Default', 'Bookmarks'])
         );
@@ -370,6 +383,68 @@ export function expandDynamicProfileItems(profile, customBookmarksPath = null) {
         }));
     }
     return result;
+}
+
+/**
+ * Resolves the concrete dispatch action for a declarative menu leaf item.
+ *
+ * Precedence:
+ * 1. Explicitly disabled (`sensitive === false` or `enabled === false`) -> `{ type: 'disabled', sensitive: false }`
+ * 2. Explicit `item.action` (`hide`, `about`, `settings`, `preferences`)
+ * 3. Explicit non-empty `item.url`
+ * 4. Explicit non-empty `item.shortcut`
+ * 5. Legacy label-prefix fallback (`hide*`, `about*`, `settings*`/`preferences*`) only when no explicit `action`, `url`, or `shortcut` is set
+ * 6. Unbacked leaf -> `{ type: 'disabled', sensitive: false }`
+ *
+ * @param {Object|null|undefined} item - Declarative menu leaf definition.
+ * @returns {{ type: 'hide'|'about'|'settings'|'url'|'shortcut'|'disabled', sensitive: boolean, url?: string, shortcut?: string }}
+ */
+export function resolveDeclarativeMenuAction(item) {
+    if (!item || typeof item !== 'object') {
+        return { type: 'disabled', sensitive: false };
+    }
+
+    if (item.sensitive === false || item.enabled === false) {
+        return { type: 'disabled', sensitive: false };
+    }
+
+    const action = typeof item.action === 'string' ? item.action.trim().toLowerCase() : '';
+    const url = typeof item.url === 'string' ? item.url.trim() : '';
+    const shortcut = typeof item.shortcut === 'string' ? item.shortcut.trim() : '';
+
+    if (action === 'hide') {
+        return { type: 'hide', sensitive: true };
+    }
+    if (action === 'about') {
+        return { type: 'about', sensitive: true };
+    }
+    if (action === 'settings' || action === 'preferences') {
+        return { type: 'settings', sensitive: true };
+    }
+
+    if (url) {
+        return { type: 'url', url, sensitive: true };
+    }
+
+    if (shortcut) {
+        return { type: 'shortcut', shortcut, sensitive: true };
+    }
+
+    // Legacy fallback only when no explicit action, url, or shortcut is configured
+    if (!action && typeof item.label === 'string') {
+        const labelLower = item.label.trim().toLowerCase();
+        if (labelLower.startsWith('hide')) {
+            return { type: 'hide', sensitive: true };
+        }
+        if (labelLower.startsWith('about')) {
+            return { type: 'about', sensitive: true };
+        }
+        if (/^(settings|preferences)/i.test(labelLower)) {
+            return { type: 'settings', sensitive: true };
+        }
+    }
+
+    return { type: 'disabled', sensitive: false };
 }
 
 /**

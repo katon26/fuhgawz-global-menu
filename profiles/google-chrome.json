@@ -8,7 +8,7 @@
     "label": "Chrome",
     "items": [
       { "label": "About Chrome", "action": "about", "shortcut": "" },
-      { "label": "Settings...", "shortcut": "Ctrl+," },
+      { "label": "Settings...", "action": "settings", "shortcut": "" },
       { "label": "Clear Browsing Data...", "shortcut": "Ctrl+Shift+Delete" },
       { "type": "separator" },
       { "label": "Hide Chrome", "action": "hide" },

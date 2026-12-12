@@ -16,7 +16,13 @@ import { SystemMenu } from './src/systemMenu.js';
 import { UserSwitcherController } from './src/userSwitcher.js';
 import { QuickSettingsActionsController } from './src/quickSettingsHider.js';
 import { VirtualKeyboardDispatcher } from './src/virtualKeyboard.js';
-import { ProfileManager, expandDynamicProfileItems, getBookmarksCacheMtime, loadBrowserBookmarksAsync } from './src/profileManager.js';
+import {
+    ProfileManager,
+    expandDynamicProfileItems,
+    getBookmarksCacheMtime,
+    loadBrowserBookmarksAsync,
+    resolveDeclarativeMenuAction,
+} from './src/profileManager.js';
 import { AtspiScanner } from './src/atspiScanner.js';
 import { HoverSubMenuMenuItem } from './src/hoverSubMenu.js';
 import { TaskManager } from './src/taskManager.js';
@@ -1043,40 +1049,7 @@ class AppMenuButton extends PanelMenu.Button {
                     menuItem.add_child(shortcutLabel);
                 }
 
-                if (item.action === 'hide' || (item.label && item.label.toLowerCase().startsWith('hide'))) {
-                    menuItem.connect('activate', () => {
-                        this.menu.close(BoxPointer.PopupAnimation.NONE);
-                        try {
-                            if (this._window && typeof this._window.minimize === 'function') {
-                                this._window.minimize();
-                            }
-                        } catch (e) {
-                            console.warn(`FUHGlobe: Failed to minimize window: ${e}`);
-                        }
-                    });
-                } else if (item.action === 'about' || (item.label && item.label.toLowerCase().startsWith('about'))) {
-                    menuItem.connect('activate', () => {
-                        this.menu.close(BoxPointer.PopupAnimation.NONE);
-                        this._triggerAboutAction(appLabel);
-                    });
-                } else if (item.action === 'settings' || item.action === 'preferences' || (item.label && /^(settings|preferences)/i.test(item.label))) {
-                    menuItem.connect('activate', () => {
-                        this.menu.close(BoxPointer.PopupAnimation.NONE);
-                        _triggerSettingsAction(this._window, this._dispatcher, appLabel);
-                    });
-                } else if (item.shortcut) {
-                    menuItem.connect('activate', () => {
-                        this.menu.close(BoxPointer.PopupAnimation.NONE);
-                        if (this._dispatcher && this._window) {
-                            this._dispatcher.dispatchAccelerator(this._window, item.shortcut);
-                        }
-                    });
-                } else {
-                    menuItem.connect('activate', () => {
-                        this.menu.close(BoxPointer.PopupAnimation.NONE);
-                        console.log(`FUHGlobe: App menu item activated: ${item.label}`);
-                    });
-                }
+                _wireDeclarativeMenuItem(menuItem, this.menu, this._window, this._dispatcher, item, appLabel);
 
                 this.menu.addMenuItem(menuItem);
             }
@@ -1270,9 +1243,10 @@ function _fallbackAboutAction(win, dispatcher, appLabel) {
     const tracker = Shell.WindowTracker.get_default();
     const app = tracker ? tracker.get_window_app(win) : null;
     const appInfo = app ? app.get_app_info() : null;
+    const appIdLower = (_getWindowGtkAppId(win) || (app && typeof app.get_id === 'function' ? app.get_id() : '') || '').toLowerCase();
 
     // 1. Brave Browser: open brave://settings/help in active window without new window
-    if (wmClassLower.includes('brave') || wmInstanceLower.includes('brave')) {
+    if (wmClassLower.includes('brave') || wmInstanceLower.includes('brave') || appIdLower.includes('brave')) {
         if (dispatcher) {
             _navigateBrowserUrl(win, dispatcher, 'brave://settings/help', true);
             return;
@@ -1292,8 +1266,8 @@ function _fallbackAboutAction(win, dispatcher, appLabel) {
     }
 
     // 2. Google Chrome / Chromium: open chrome://settings/help in active window
-    if (wmClassLower.includes('chrome') || wmInstanceLower.includes('chrome') ||
-        wmClassLower.includes('chromium') || wmInstanceLower.includes('chromium')) {
+    if (wmClassLower.includes('chrome') || wmInstanceLower.includes('chrome') || appIdLower.includes('chrome') ||
+        wmClassLower.includes('chromium') || wmInstanceLower.includes('chromium') || appIdLower.includes('chromium')) {
         if (dispatcher) {
             _navigateBrowserUrl(win, dispatcher, 'chrome://settings/help', true);
             return;
@@ -1452,9 +1426,10 @@ function _triggerSettingsAction(win, dispatcher, appLabel) {
     const tracker = Shell.WindowTracker.get_default();
     const app = tracker ? tracker.get_window_app(win) : null;
     const appInfo = app ? app.get_app_info() : null;
+    const appIdLower = (_getWindowGtkAppId(win) || (app && typeof app.get_id === 'function' ? app.get_id() : '') || '').toLowerCase();
 
     // 1. Brave Browser: open brave://settings/ in active window without new window
-    if (wmClassLower.includes('brave') || wmInstanceLower.includes('brave')) {
+    if (wmClassLower.includes('brave') || wmInstanceLower.includes('brave') || appIdLower.includes('brave')) {
         if (dispatcher) {
             _navigateBrowserUrl(win, dispatcher, 'brave://settings/', true);
             return;
@@ -1474,8 +1449,8 @@ function _triggerSettingsAction(win, dispatcher, appLabel) {
     }
 
     // 2. Google Chrome / Chromium: open chrome://settings/ in active window
-    if (wmClassLower.includes('chrome') || wmInstanceLower.includes('chrome') ||
-        wmClassLower.includes('chromium') || wmInstanceLower.includes('chromium')) {
+    if (wmClassLower.includes('chrome') || wmInstanceLower.includes('chrome') || appIdLower.includes('chrome') ||
+        wmClassLower.includes('chromium') || wmInstanceLower.includes('chromium') || appIdLower.includes('chromium')) {
         if (dispatcher) {
             _navigateBrowserUrl(win, dispatcher, 'chrome://settings/', true);
             return;
@@ -1495,7 +1470,7 @@ function _triggerSettingsAction(win, dispatcher, appLabel) {
     }
 
     // 3. Firefox: open about:preferences
-    if (wmClassLower.includes('firefox') || wmInstanceLower.includes('firefox')) {
+    if (wmClassLower.includes('firefox') || wmInstanceLower.includes('firefox') || appIdLower.includes('firefox')) {
         if (appInfo && typeof appInfo.launch_uris === 'function') {
             try {
                 appInfo.launch_uris(['about:preferences'], null);
@@ -1593,6 +1568,76 @@ function _triggerAboutAction(win, dispatcher, appLabel) {
         console.error(`FUHGlobe: Failed to show about dialog: ${e}`);
         _fallbackAboutAction(win, dispatcher, appLabel);
     }
+}
+
+function _resolveDeclarativeSubItems(profile, menuLabel, item, subItems, isDynamic) {
+    let actualSubItems = subItems;
+    if (isDynamic && typeof expandDynamicProfileItems === 'function' && profile) {
+        try {
+            const expanded = expandDynamicProfileItems({
+                id: profile.id,
+                menus: [{ label: menuLabel, items: [item] }],
+            });
+            if (expanded && Array.isArray(expanded.menus) && Array.isArray(expanded.menus[0]?.items?.[0]?.items)) {
+                actualSubItems = expanded.menus[0].items[0].items;
+            }
+        } catch (e) {
+            console.warn(`FUHGlobe: Error expanding dynamic items: ${e}`);
+        }
+    }
+    return actualSubItems;
+}
+
+function _wireDeclarativeMenuItem(menuItem, menuToClose, win, dispatcher, item, actionLabel = '') {
+    const resolved = resolveDeclarativeMenuAction(item);
+    if (!resolved.sensitive || resolved.type === 'disabled') {
+        menuItem.setSensitive(false);
+        return resolved;
+    }
+
+    const effectiveLabel = actionLabel || item.label || 'Application';
+    const closeMenu = () => {
+        if (menuToClose && typeof menuToClose.close === 'function') {
+            menuToClose.close(BoxPointer.PopupAnimation.NONE);
+        }
+    };
+
+    if (resolved.type === 'hide') {
+        menuItem.connect('activate', () => {
+            closeMenu();
+            try {
+                if (win && typeof win.minimize === 'function') {
+                    win.minimize();
+                }
+            } catch (e) {
+                console.warn(`FUHGlobe: Failed to minimize window: ${e}`);
+            }
+        });
+    } else if (resolved.type === 'about') {
+        menuItem.connect('activate', () => {
+            closeMenu();
+            _triggerAboutAction(win, dispatcher, effectiveLabel);
+        });
+    } else if (resolved.type === 'settings') {
+        menuItem.connect('activate', () => {
+            closeMenu();
+            _triggerSettingsAction(win, dispatcher, effectiveLabel);
+        });
+    } else if (resolved.type === 'url') {
+        menuItem.connect('activate', () => {
+            closeMenu();
+            _navigateBrowserUrl(win, dispatcher, resolved.url, true);
+        });
+    } else if (resolved.type === 'shortcut') {
+        menuItem.connect('activate', () => {
+            closeMenu();
+            if (dispatcher && win) {
+                dispatcher.dispatchAccelerator(win, resolved.shortcut);
+            }
+        });
+    }
+
+    return resolved;
 }
 
 // ── DBusMenu Button (com.canonical.dbusmenu menus) ──────────────────────────
@@ -1934,71 +1979,35 @@ class DeclarativeMenuButton extends PanelMenu.Button {
             const subItems = item.items || item.submenu || item.children;
             const isDynamic = !!(item.dynamic || (this._profile && (item.label === 'Bookmarks Bar' || item.dynamic === 'bookmarks-bar')));
             if (isDynamic || (Array.isArray(subItems) && subItems.length > 0)) {
+                const loadSubItems = () => _resolveDeclarativeSubItems(
+                    this._profile,
+                    this.accessible_name,
+                    item,
+                    subItems,
+                    isDynamic
+                );
                 if (this._useHoverSubmenus) {
                     const subMenu = new HoverSubMenuMenuItem(item.label || '', targetMenu);
                     subMenu.setLazyPopulate(childMenu => {
-                        let actualSubItems = subItems;
-                        if (isDynamic && typeof expandDynamicProfileItems === 'function' && this._profile) {
-                            try {
-                                const expanded = expandDynamicProfileItems({
-                                    id: this._profile.id,
-                                    menus: [{ label: this.accessible_name, items: [item] }],
-                                });
-                                if (expanded && Array.isArray(expanded.menus) && Array.isArray(expanded.menus[0]?.items?.[0]?.items)) {
-                                    actualSubItems = expanded.menus[0].items[0].items;
-                                }
-                            } catch (e) {
-                                console.warn(`FUHGlobe: Error expanding dynamic items: ${e}`);
-                            }
-                        }
-                        this._buildItems(actualSubItems, childMenu);
+                        this._buildItems(loadSubItems(), childMenu);
                     });
                     targetMenu.addMenuItem(subMenu);
                 } else {
                     const subMenu = new PopupMenu.PopupSubMenuMenuItem(item.label || '');
                     let subBuilt = false;
                     subMenu.menu.isEmpty = () => false;
+                    const ensureSubBuilt = () => {
+                        if (subBuilt) return;
+                        subBuilt = true;
+                        this._buildItems(loadSubItems(), subMenu.menu);
+                    };
                     const origSubOpen = subMenu.menu.open.bind(subMenu.menu);
                     subMenu.menu.open = (animate) => {
-                        if (!subBuilt) {
-                            subBuilt = true;
-                            let actualSubItems = subItems;
-                            if (isDynamic && typeof expandDynamicProfileItems === 'function' && this._profile) {
-                                try {
-                                    const expanded = expandDynamicProfileItems({
-                                        id: this._profile.id,
-                                        menus: [{ label: this.accessible_name, items: [item] }],
-                                    });
-                                    if (expanded && Array.isArray(expanded.menus) && Array.isArray(expanded.menus[0]?.items?.[0]?.items)) {
-                                        actualSubItems = expanded.menus[0].items[0].items;
-                                    }
-                                } catch (e) {
-                                    console.warn(`FUHGlobe: Error expanding dynamic items: ${e}`);
-                                }
-                            }
-                            this._buildItems(actualSubItems, subMenu.menu);
-                        }
+                        ensureSubBuilt();
                         return origSubOpen(animate);
                     };
                     subMenu.menu.connect('open-state-changed', (_menu, isOpen) => {
-                        if (isOpen && !subBuilt) {
-                            subBuilt = true;
-                            let actualSubItems = subItems;
-                            if (isDynamic && typeof expandDynamicProfileItems === 'function' && this._profile) {
-                                try {
-                                    const expanded = expandDynamicProfileItems({
-                                        id: this._profile.id,
-                                        menus: [{ label: this.accessible_name, items: [item] }],
-                                    });
-                                    if (expanded && Array.isArray(expanded.menus) && Array.isArray(expanded.menus[0]?.items?.[0]?.items)) {
-                                        actualSubItems = expanded.menus[0].items[0].items;
-                                    }
-                                } catch (e) {
-                                    console.warn(`FUHGlobe: Error expanding dynamic items: ${e}`);
-                                }
-                            }
-                            this._buildItems(actualSubItems, subMenu.menu);
-                        }
+                        if (isOpen) ensureSubBuilt();
                     });
                     targetMenu.addMenuItem(subMenu);
                 }
@@ -2007,11 +2016,7 @@ class DeclarativeMenuButton extends PanelMenu.Button {
 
             const menuItem = new PopupMenu.PopupMenuItem(item.label || '');
 
-            if (item.sensitive === false || item.enabled === false) {
-                menuItem.setSensitive(false);
-            }
-
-            if (item.shortcut) {
+            if (item.shortcut && item.shortcut.trim()) {
                 const shortcutLabel = new St.Label({
                     text: item.shortcut,
                     style_class: 'popup-inactive-menu-item',
@@ -2021,45 +2026,14 @@ class DeclarativeMenuButton extends PanelMenu.Button {
                 menuItem.add_child(shortcutLabel);
             }
 
-            if (item.action === 'hide' || (item.label && item.label.toLowerCase().startsWith('hide'))) {
-                menuItem.connect('activate', () => {
-                    this.menu.close(BoxPointer.PopupAnimation.NONE);
-                    try {
-                        if (this._metaWindow && typeof this._metaWindow.minimize === 'function') {
-                            this._metaWindow.minimize();
-                        }
-                    } catch (e) {
-                        console.warn(`FUHGlobe: Failed to minimize window: ${e}`);
-                    }
-                });
-            } else if (item.action === 'about' || (item.label && item.label.toLowerCase().startsWith('about'))) {
-                menuItem.connect('activate', () => {
-                    this.menu.close(BoxPointer.PopupAnimation.NONE);
-                    _triggerAboutAction(this._metaWindow, this._dispatcher, item.label || 'Application');
-                });
-            } else if (item.action === 'settings' || item.action === 'preferences' || (item.label && /^(settings|preferences)/i.test(item.label))) {
-                menuItem.connect('activate', () => {
-                    this.menu.close(BoxPointer.PopupAnimation.NONE);
-                    _triggerSettingsAction(this._metaWindow, this._dispatcher, item.label || 'Application');
-                });
-            } else if (item.url) {
-                menuItem.connect('activate', () => {
-                    this.menu.close(BoxPointer.PopupAnimation.NONE);
-                    _navigateBrowserUrl(this._metaWindow, this._dispatcher, item.url, true);
-                });
-            } else if (item.shortcut) {
-                menuItem.connect('activate', () => {
-                    this.menu.close(BoxPointer.PopupAnimation.NONE);
-                    if (this._dispatcher && this._metaWindow) {
-                        this._dispatcher.dispatchAccelerator(this._metaWindow, item.shortcut);
-                    }
-                });
-            } else {
-                menuItem.connect('activate', () => {
-                    this.menu.close(BoxPointer.PopupAnimation.NONE);
-                    console.log(`FUHGlobe: Declarative profile item activated: ${item.label}`);
-                });
-            }
+            _wireDeclarativeMenuItem(
+                menuItem,
+                this.menu,
+                this._metaWindow,
+                this._dispatcher,
+                item,
+                item.label || 'Application'
+            );
 
             targetMenu.addMenuItem(menuItem);
         }
