@@ -29,7 +29,12 @@
     <key name="enable-panel-scroll" type="b">
       <default>true</default>
       <summary>Enable panel view scrolling</summary>
-      <description>Scroll on the left side of the top panel to switch between the global menu, live activity, and selected Vitals sensors, even when no application or system logo menu is open.</description>
+      <description>Scroll on the left side of the top panel to switch between the global menu, live media, live tasks, and system metrics, even when no application or system logo menu is open.</description>
+    </key>
+    <key name="system-metric-sensors" type="as">
+      <default>['cpu_usage', 'mem_usage', 'load_1m']</default>
+      <summary>Selected system metric sensors</summary>
+      <description>Ordered list of up to three discovered system metric sensor IDs rendered in the top panel pill when metrics mode is active.</description>
     </key>
     <key name="enable-system-menu" type="b">
       <default>true</default>
@@ -131,6 +136,15 @@
       <summary>Indicator expansion mode</summary>
       <description>Interaction mode for live indicator: compact default, hover expand, or slider button toggle.</description>
     </key>
+    <key name="panel-mode-behavior" type="s">
+      <choices>
+        <choice value="strict"/>
+        <choice value="hybrid"/>
+      </choices>
+      <default>'strict'</default>
+      <summary>Panel mode behavior</summary>
+      <description>Choose between Strict Isolation (Global Menu hides live media and tasks; each mode is isolated) and Hybrid Unified (Global Menu allows unified live indicator embedding and idle menu collapse while scrolled Media and Tasks modes use standalone slots).</description>
+    </key>
     <key name="task-indicator-placement" type="s">
       <choices>
         <choice value="unified"/>
@@ -138,7 +152,7 @@
       </choices>
       <default>'unified'</default>
       <summary>Task indicator placement mode</summary>
-      <description>'unified' embeds into AppMenu at pos=1; 'standalone' uses dedicated slot at pos=2.</description>
+      <description>Choose whether the live indicator embeds inside the App Menu capsule or sits in its own panel slot when using Hybrid Unified mode.</description>
     </key>
     <key name="task-auto-hide-seconds" type="i">
       <default>4</default>

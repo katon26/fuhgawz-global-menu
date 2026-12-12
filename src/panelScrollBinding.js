@@ -47,6 +47,8 @@ export function isPanelMenuScrollEvent(panel, event, pointerCoordinates = null) 
         return false;
 
     const actorBounds = actor => {
+        if (!actor || actor.visible === false || actor.mapped === false)
+            return null;
         try {
             const position = actor?.get_transformed_position?.();
             const size = actor?.get_transformed_size?.();
@@ -54,7 +56,7 @@ export function isPanelMenuScrollEvent(panel, event, pointerCoordinates = null) 
             const actorY = Number(position?.[1]);
             const width = Number(size?.[0]);
             const height = Number(size?.[1]);
-            return [actorX, actorY, width, height].every(Number.isFinite)
+            return [actorX, actorY, width, height].every(Number.isFinite) && (width > 0 || height > 0)
                 ? { x: actorX, y: actorY, width, height }
                 : null;
         } catch (e) {
@@ -64,19 +66,32 @@ export function isPanelMenuScrollEvent(panel, event, pointerCoordinates = null) 
 
     const panelActor = panel.actor ?? panel;
     const panelBounds = actorBounds(panelActor);
-    if (!panelBounds || panelBounds.height <= 0 || y < panelBounds.y - 2 || y >= panelBounds.y + panelBounds.height + 2)
+    if (!panelBounds || panelBounds.width <= 0 || panelBounds.height <= 0 ||
+        y < panelBounds.y - 2 || y >= panelBounds.y + panelBounds.height + 2) {
         return false;
+    }
 
     const leftBounds = actorBounds(panel._leftBox);
     const centerBounds = actorBounds(panel._centerBox);
     const rightBounds = actorBounds(panel._rightBox);
-    const leftEdge = leftBounds?.x ?? panelBounds.x;
+
+    if (leftBounds && centerBounds && leftBounds.x > centerBounds.x)
+        return false;
+    if (leftBounds && rightBounds && leftBounds.x > rightBounds.x)
+        return false;
+    if (centerBounds && rightBounds && centerBounds.x > rightBounds.x)
+        return false;
+
+    const leftEdge = panelBounds.x;
     // GNOME's center box separates the menu area from the clock/status area.
     // If it is unavailable, use the panel midpoint rather than swallowing
     // scrolls across the entire top bar.
     let centerEdge = centerBounds?.x;
-    if (!Number.isFinite(centerEdge) || centerEdge <= leftEdge)
+    if (!Number.isFinite(centerEdge) || centerEdge <= leftEdge) {
         centerEdge = panelBounds.x + panelBounds.width / 2;
+        if (rightBounds && rightBounds.x > leftEdge && centerEdge > rightBounds.x)
+            centerEdge = rightBounds.x;
+    }
 
     if (![leftEdge, centerEdge].every(Number.isFinite) || centerEdge <= leftEdge)
         return false;

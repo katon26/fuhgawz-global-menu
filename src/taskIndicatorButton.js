@@ -8,6 +8,7 @@ import Pango from 'gi://Pango';
 import { TaskProgressBar } from './taskProgressBar.js';
 import { MediaFloatingCard } from './mediaFloatingCard.js';
 import { playerTitle } from './mediaManager.js';
+import { PANEL_MODES } from './panelModes.js';
 
 export const MARQUEE_MAX_CHARS = 28;
 export const MARQUEE_STEP_MS = 250;
@@ -390,6 +391,9 @@ class BaseIndicatorLogic {
         this._menuZoneMotionSignalId = 0;
         this._panelView = 'menu';
         this._panelViewManaged = false;
+        this._panelModeBehavior = 'strict';
+        this._isEmptyModePlaceholder = false;
+        this._registeredStatusAreaPanel = null;
         this._menuZonePresentation = 'full';
         this._isHidden = false;
         this._isCompressed = false;
@@ -442,6 +446,11 @@ class BaseIndicatorLogic {
                         try { this.menu.actor.disconnect(this._menuKeyId); } catch (e) {}
                         this._menuKeyId = 0;
                     }
+                    if (this._mode === 'hover' && !this._isPointerOverIndicator()) {
+                        this._setChipCompressed(false);
+                        this._pinChipWidth(false);
+                        this.setExpanded(false);
+                    }
                 }
                 this._updateUiComponents();
                 if (typeof this.emit === 'function') {
@@ -462,6 +471,16 @@ class BaseIndicatorLogic {
                 const settingMode = this._settings.get_string('task-indicator-mode');
                 if (settingMode && ['compact', 'hover', 'slider'].includes(settingMode)) {
                     this._mode = settingMode;
+                }
+            } catch (e) {}
+
+            try {
+                const schema = this._settings.settings_schema;
+                if (!schema || typeof schema.has_key !== 'function' || schema.has_key('panel-mode-behavior')) {
+                    const settingBehavior = this._settings.get_string('panel-mode-behavior');
+                    if (settingBehavior && ['strict', 'hybrid'].includes(settingBehavior)) {
+                        this._panelModeBehavior = settingBehavior;
+                    }
                 }
             } catch (e) {}
 
@@ -490,6 +509,17 @@ class BaseIndicatorLogic {
                     this._refreshMediaIndicator();
                 });
                 this._settingsSignalIds.push(sModeId, sPlacementId, sEnableId);
+                try {
+                    const schema = this._settings.settings_schema;
+                    if (!schema || typeof schema.has_key !== 'function' || schema.has_key('panel-mode-behavior')) {
+                        const sBehaviorId = this._settings.connect('changed::panel-mode-behavior', () => {
+                            if (this._destroyed) return;
+                            const nextBehavior = this._settings.get_string('panel-mode-behavior');
+                            this.setPanelModeBehavior(nextBehavior);
+                        });
+                        this._settingsSignalIds.push(sBehaviorId);
+                    }
+                } catch (e) {}
             } catch (e) {}
 
             for (const key of ['enable-media-indicator', 'media-persistent-idle', 'media-hover-popover', 'media-chip-appearance']) {
@@ -647,11 +677,24 @@ class BaseIndicatorLogic {
     }
 
     _syncIndicatorDisplay() {
-        const taskHasPriority = this._enabled && Boolean(this._activeTask || this._isCompleted);
+        const allowTasks = this._allowsTasksInCurrentView();
+        const allowMedia = this._allowsMediaInCurrentView();
+
+        const taskHasPriority = allowTasks && this._enabled && Boolean(this._activeTask || this._isCompleted);
         if (taskHasPriority) {
             this._isMediaDisplay = false;
             this._labelText = this.formatCompactLabel(this._activeTask, this.getAppLabel());
             this._expandedText = this.formatExpandedTelemetry(this._activeTask, this.getAppLabel());
+            this._hideMediaCard();
+            return;
+        }
+
+        if (!allowMedia) {
+            if (this._isMediaDisplay || this._activeTask || this._isCompleted) {
+                this._labelText = '';
+                this._expandedText = '';
+            }
+            this._isMediaDisplay = false;
             this._hideMediaCard();
             return;
         }
@@ -706,6 +749,8 @@ class BaseIndicatorLogic {
     }
 
     _handleIndicatorButtonPress(event) {
+        if (this._isEmptyModePlaceholder)
+            return Clutter ? Clutter.EVENT_STOP : true;
         this.handleHideReturnClick();
         const source = event?.get_source ? event.get_source() : (event?.target || null);
         if (this.isDescendantOf(source, this._sliderToggleWidget) || this.isDescendantOf(source, this._actionButton))
@@ -749,7 +794,8 @@ class BaseIndicatorLogic {
         // ⋮ button stays as the visual affordance, but it is a small target
         // at the moving end of the chip; demanding a precise hit on it is
         // what made the details feel unreachable (2026-10-25 screencasts).
-        if (this._activeTask || this._isCompleted || this._hasActiveTask()) {
+        if (this._allowsTasksInCurrentView() &&
+            (this._activeTask || this._isCompleted || this._hasActiveTask())) {
             this.toggleDropdown();
             return Clutter ? Clutter.EVENT_STOP : true;
         }
@@ -757,6 +803,8 @@ class BaseIndicatorLogic {
     }
 
     _handleIndicatorTouchEvent(event) {
+        if (this._isEmptyModePlaceholder)
+            return Clutter ? Clutter.EVENT_STOP : true;
         const eventType = typeof event?.type === 'function' ? event.type() : event?.type;
         const source = event?.get_source ? event.get_source() : (event?.target || null);
         if (this._mediaChipUsesButton && this.isDescendantOf(source, this._mediaChip))
@@ -772,7 +820,8 @@ class BaseIndicatorLogic {
                 this.toggleMediaCard();
                 return Clutter ? Clutter.EVENT_STOP : true;
             }
-            if (this._activeTask || this._isCompleted || this._hasActiveTask()) {
+            if (this._allowsTasksInCurrentView() &&
+                (this._activeTask || this._isCompleted || this._hasActiveTask())) {
                 this.toggleDropdown();
                 return Clutter ? Clutter.EVENT_STOP : true;
             }
@@ -819,6 +868,9 @@ class BaseIndicatorLogic {
                 this._labelText = '';
                 this._expandedText = '';
                 this.setExpanded(false);
+                if (this.isDropdownOpen?.() || this.menu?.isOpen) {
+                    this.closeDropdown?.({ immediate: true });
+                }
                 if (this._progressBar) {
                     this._progressBar.setProgress(0.0);
                     if (typeof this._progressBar.setCompleted === 'function') {
@@ -839,6 +891,91 @@ class BaseIndicatorLogic {
         return this._placement || 'unified';
     }
 
+    getPanelModeBehavior() {
+        let behavior = this._panelModeBehavior || 'strict';
+        try {
+            const schema = this._settings?.settings_schema;
+            if (!schema || typeof schema.has_key !== 'function' || schema.has_key('panel-mode-behavior')) {
+                const configured = this._settings?.get_string?.('panel-mode-behavior');
+                if (configured === 'strict' || configured === 'hybrid')
+                    behavior = configured;
+            }
+        } catch (e) {}
+        return behavior;
+    }
+
+    setPanelModeBehavior(behavior) {
+        if (this._destroyed) return;
+        if (behavior !== 'strict' && behavior !== 'hybrid') return;
+        this._panelModeBehavior = behavior;
+
+        if (!this._usesMenuZoneSharing()) {
+            this._menuZonePresentation = 'full';
+            this._isPointerInZone = false;
+            this._stopMenuZoneTracking();
+            this._cancelLeaveGraceTimer();
+            if (this._isHidden)
+                this.hideChipIn();
+            this._setChipCompressed(false);
+            this._pinChipWidth(false);
+            if (!this._allowsMediaInCurrentView())
+                this._hideMediaCard();
+            if (!this._allowsTasksInCurrentView()) {
+                this._cancelCardDwellTimer();
+                if (this._mode === 'hover')
+                    this.setExpanded(false);
+                this.closeDropdown?.();
+            }
+        }
+
+        this._applyPanelViewPlacement();
+        this._updateUiComponents();
+        this._syncVisibility();
+        this._syncMenuZone();
+        this._appMenuButton?._syncPanelHostVisibility?.();
+    }
+
+    isHybridMenuActive() {
+        return Boolean(
+            this._panelViewManaged &&
+            this._panelView === 'menu' &&
+            this.getPanelModeBehavior() === 'hybrid'
+        );
+    }
+
+    _usesMenuZoneSharing() {
+        return !this._panelViewManaged || this.isHybridMenuActive();
+    }
+
+    _allowsTasksInCurrentView() {
+        return !this._panelViewManaged || this._panelView === 'tasks' || this.isHybridMenuActive();
+    }
+
+    _allowsMediaInCurrentView() {
+        return !this._panelViewManaged || this._panelView === 'mpris' || this.isHybridMenuActive();
+    }
+
+    _getEmptyStateInfo() {
+        if (!this._panelViewManaged)
+            return null;
+        if (this._panelView === 'mpris' && !this._isMediaDisplay) {
+            const mediaEnabled = this._readMediaSetting('enable-media-indicator', true);
+            return {
+                mode: 'mpris',
+                iconName: 'audio-x-generic-symbolic',
+                text: mediaEnabled ? 'No media activity' : 'Media disabled',
+            };
+        }
+        if (this._panelView === 'tasks' && !(this._enabled && Boolean(this._activeTask || this._isCompleted))) {
+            return {
+                mode: 'tasks',
+                iconName: 'system-run-symbolic',
+                text: this._enabled ? 'No active tasks' : 'Tasks disabled',
+            };
+        }
+        return null;
+    }
+
     setPlacement(placement) {
         if (this._destroyed) return;
         if (!['unified', 'standalone'].includes(placement)) return;
@@ -847,7 +984,7 @@ class BaseIndicatorLogic {
     }
 
     _applyPanelViewPlacement() {
-        const placement = this._panelView === 'activity'
+        const placement = (this._panelViewManaged && !this.isHybridMenuActive())
             ? 'standalone'
             : this._configuredPlacement;
         if (this._placement === placement && this._placementApplied)
@@ -864,8 +1001,14 @@ class BaseIndicatorLogic {
     _syncVisibility() {
         this._syncIndicatorDisplay();
         const hasTaskContent = Boolean(this._activeTask || this._isCompleted);
-        const viewAllowsIndicator = !this._panelViewManaged || this._panelView === 'activity';
-        const shouldShow = viewAllowsIndicator && Boolean((this._enabled && hasTaskContent) || this._isMediaDisplay);
+        const allowTasks = this._allowsTasksInCurrentView();
+        const allowMedia = this._allowsMediaInCurrentView();
+        const emptyState = this._getEmptyStateInfo();
+        const shouldShow = Boolean(
+            (allowTasks && this._enabled && hasTaskContent) ||
+            (allowMedia && this._isMediaDisplay) ||
+            emptyState
+        );
 
         if (this._placement === 'standalone') {
             if (shouldShow) {
@@ -876,6 +1019,7 @@ class BaseIndicatorLogic {
                 if (!this._isHidden) {
                     if (typeof this.show === 'function') this.show();
                     this.visible = true;
+                    this.opacity = 255;
                 }
             } else {
                 this._hideIndicator();
@@ -990,61 +1134,59 @@ class BaseIndicatorLogic {
 
             // 5. Register in Main.panel (role: 'fuhgawz-task-indicator', pos = 2, 'left')
             if (main?.panel) {
-                if (typeof main.panel.addToStatusArea === 'function') {
+                const targetChild = this.container || this;
+                const attachToLeftBox = () => {
+                    if (main.panel._leftBox) {
+                        const boxChildren = main.panel._leftBox.get_children ? main.panel._leftBox.get_children() : (main.panel._leftBox.children || []);
+                        if (!boxChildren.includes(targetChild)) {
+                            const insertPos = Math.min(2, boxChildren.length);
+                            if (typeof main.panel._leftBox.insert_child_at_index === 'function') {
+                                main.panel._leftBox.insert_child_at_index(targetChild, insertPos);
+                            } else {
+                                main.panel._leftBox.add_child(targetChild);
+                            }
+                            if (targetChild === this)
+                                this._parent = main.panel._leftBox;
+                        }
+                    }
+                    if (main.panel.statusArea) {
+                        main.panel.statusArea['fuhgawz-task-indicator'] = this;
+                    }
+                    this._rolePosition = 2;
+                };
+
+                if (typeof main.panel.addToStatusArea === 'function' &&
+                    this._registeredStatusAreaPanel !== main.panel) {
                     if (main.panel.statusArea?.['fuhgawz-task-indicator'] !== this) {
                         if (main.panel.statusArea?.['fuhgawz-task-indicator']) {
                             delete main.panel.statusArea['fuhgawz-task-indicator'];
                         }
                         try {
                             main.panel.addToStatusArea('fuhgawz-task-indicator', this, 2, 'left');
+                            this._registeredStatusAreaPanel = main.panel;
                         } catch (e) {
                             console.error(`FUHGlobe: Failed to register TaskIndicator in statusArea: ${e}`);
-                            if (main.panel._leftBox) {
-                                const targetChild = this.container || this;
-                                const boxChildren = main.panel._leftBox.get_children ? main.panel._leftBox.get_children() : (main.panel._leftBox.children || []);
-                                if (!boxChildren.includes(targetChild)) {
-                                    if (typeof main.panel._leftBox.insert_child_at_index === 'function') {
-                                        main.panel._leftBox.insert_child_at_index(targetChild, 2);
-                                    } else {
-                                        main.panel._leftBox.add_child(targetChild);
-                                    }
-                                }
-                                if (main.panel.statusArea) {
-                                    main.panel.statusArea['fuhgawz-task-indicator'] = this;
-                                }
-                                this._rolePosition = 2;
-                            }
+                            attachToLeftBox();
                         }
+                    } else {
+                        this._registeredStatusAreaPanel = main.panel;
                     }
                 } else if (main.panel._leftBox && typeof main.panel._leftBox.add_child === 'function') {
-                    const targetChild = this.container || this;
-                    const boxChildren = main.panel._leftBox.get_children ? main.panel._leftBox.get_children() : (main.panel._leftBox.children || []);
-                    if (!boxChildren.includes(targetChild)) {
-                        if (typeof main.panel._leftBox.insert_child_at_index === 'function') {
-                            main.panel._leftBox.insert_child_at_index(targetChild, 2);
-                        } else {
-                            main.panel._leftBox.add_child(targetChild);
-                        }
-                        this._parent = main.panel._leftBox;
-                    }
-                    if (main.panel.statusArea) {
-                        main.panel.statusArea['fuhgawz-task-indicator'] = this;
-                    }
-                    this._rolePosition = 2;
+                    attachToLeftBox();
+                } else if (typeof main.panel.addToStatusArea === 'function' &&
+                    main.panel.statusArea?.['fuhgawz-task-indicator'] !== this) {
+                    try {
+                        main.panel.addToStatusArea('fuhgawz-task-indicator', this, 2, 'left');
+                    } catch (e) {}
                 }
 
                 // Consistently ensure indicator actor is at index 2 in Main.panel._leftBox
                 if (main.panel._leftBox && typeof main.panel._leftBox.set_child_at_index === 'function') {
-                    const targetChild = this.container || this;
                     const boxChildren = main.panel._leftBox.get_children ? main.panel._leftBox.get_children() : (main.panel._leftBox.children || []);
                     const curIdx = boxChildren.indexOf(targetChild);
                     if (curIdx !== -1 && curIdx !== 2 && boxChildren.length > 2) {
                         try {
-                            if (typeof main.panel._leftBox.set_child_at_index === 'function') {
-                                main.panel._leftBox.set_child_at_index(targetChild, 2);
-                            } else {
-                                main.panel._leftBox.insert_child_at_index(targetChild, 2);
-                            }
+                            main.panel._leftBox.set_child_at_index(targetChild, 2);
                         } catch (e) {}
                     }
                 }
@@ -1332,6 +1474,10 @@ class BaseIndicatorLogic {
 
         const effectiveAppLabel = appLabel || task.appLabel || this.getAppLabel?.() || '';
 
+        if (task.source === 'terminal' && task.title) {
+            return String(task.title);
+        }
+
         if (task.indeterminate) {
             if (task.fileName) {
                 return task.fileName;
@@ -1438,7 +1584,8 @@ class BaseIndicatorLogic {
             if (typeof this._progressBar.setCompleted === 'function') {
                 this._progressBar.setCompleted(false);
             }
-            if (this._activeTask.indeterminate) {
+            const allowTasks = this._allowsTasksInCurrentView();
+            if (this._activeTask.indeterminate && allowTasks) {
                 this._progressBar.setIndeterminate(true);
             } else {
                 this._progressBar.setIndeterminate(false);
@@ -1572,7 +1719,7 @@ class BaseIndicatorLogic {
         }
         this._syncIndicatorDisplay();
 
-        if (!this._isMediaDisplay) {
+        if (!this._isMediaDisplay && this._usesMenuZoneSharing() && this._hasActiveTaskOrCompleted()) {
             // While the pointer is anywhere in the zone the menu is revealed
             // beside the chip, so the chip stays COMPRESSED and its width
             // pinned: one element (spinner + status + ⋮), one stable target,
@@ -1585,11 +1732,12 @@ class BaseIndicatorLogic {
             this._pinChipWidth(false);
         }
 
-        if (this._isMediaDisplay && this._readMediaSetting('media-hover-popover', true) &&
+        if (this._isMediaDisplay && this._allowsMediaInCurrentView() &&
+            this._readMediaSetting('media-hover-popover', true) &&
             (directMediaChipEnter || this._isPointerOverMediaChip())) {
             this._mediaCard?.showForActor?.(this, this._mediaTrack, this._mediaPlaybackStatus);
         }
-        if (this._mode === 'hover') {
+        if (this._mode === 'hover' && !this._isMediaDisplay && this._allowsTasksInCurrentView() && this._hasActiveTaskOrCompleted()) {
             this.setExpanded(true);
         }
 
@@ -1607,9 +1755,13 @@ class BaseIndicatorLogic {
         }
     }
 
+    _hasActiveTaskOrCompleted() {
+        return Boolean(this._enabled && (this._activeTask || this._isCompleted || this._hasActiveTask()));
+    }
+
     _handleCardDwellTrigger() {
         if (this._destroyed) return;
-        if (this._activeTask) {
+        if (!this._isMediaDisplay && this._allowsTasksInCurrentView() && this._activeTask) {
             if (this._settings?.get_boolean('task-indicator-details') ?? true) {
                 this.openDropdown();
             }
@@ -1677,13 +1829,13 @@ class BaseIndicatorLogic {
     }
 
     _isPointerOverIndicator(px = null, py = null) {
-        if (this._isPointerOverCard()) return true;
-        if (this._isHidden) return false;
+        if (!this.visible || this._isHidden) return false;
         const isPointQuery = (px !== null && py !== null);
+        if (!isPointQuery && this._isPointerOverCard()) return true;
         if (!isPointQuery) {
             if (this._mediaChip?.hover || this._compactLabelWidget?.hover || this._statusIconWidget?.hover || this._box?.hover || this.hover) return true;
             if (this._mediaChip?.get_children?.().some(c => c.hover)) return true;
-            if (this._appMenuButton?.hover || this._appMenuButton?._box?.hover) return true;
+            if (this._placement === 'unified' && (this._appMenuButton?.hover || this._appMenuButton?._box?.hover)) return true;
         }
         if (typeof global !== 'undefined' || isPointQuery) {
             try {
@@ -1742,14 +1894,9 @@ class BaseIndicatorLogic {
             }
         }
 
-        // A selected status view stays visible after the pointer leaves; only
-        // its hover cards and dropdowns follow pointer state.
-        if (this._panelView !== 'menu')
-            return;
-
-        // 2. If pointer is still in menu zone, over indicator, over card, or dragging/seeking, do not collapse menu zone
+        // 2. If pointer is still in menu zone, over indicator, over card, or dragging/seeking, do not collapse
         if (this._isPointerInZone || pointerOverIndicator || pointerOverCard || this._isPointerOverDropdown() || isDraggingOrSeeking) return;
-        if (this._appMenuButton && typeof this._appMenuButton.isAnyMenuOpen === 'function' && this._appMenuButton.isAnyMenuOpen()) return;
+        if (this._panelView === 'menu' && this._appMenuButton && typeof this._appMenuButton.isAnyMenuOpen === 'function' && this._appMenuButton.isAnyMenuOpen()) return;
 
         this._setChipCompressed(false);
         this._pinChipWidth(false);
@@ -1757,6 +1904,12 @@ class BaseIndicatorLogic {
         if (this._mode === 'hover') {
             this.setExpanded(false);
         }
+
+        // A selected status view stays visible after the pointer leaves; only
+        // its hover cards, dropdowns, and hover expansion follow pointer state.
+        if (this._panelView !== 'menu')
+            return;
+
         if (this._isHidden && this.getHideReturnTrigger() === 'zone-leave') {
             this.hideChipIn();
         }
@@ -1817,7 +1970,8 @@ class BaseIndicatorLogic {
             return;
         }
         this._syncIndicatorDisplay();
-        if (this._isMediaDisplay && this._readMediaSetting('media-hover-popover', true))
+        if (this._isMediaDisplay && this._allowsMediaInCurrentView() &&
+            this._readMediaSetting('media-hover-popover', true))
             this._mediaCard?.showForKeyboardActor?.(this, this._mediaTrack, this._mediaPlaybackStatus);
     }
 
@@ -2031,6 +2185,12 @@ class BaseIndicatorLogic {
             const artist = track?.artist ? ` by ${track.artist}` : '';
             const status = this._mediaPlaybackStatus === 'Playing' ? 'Playing' : this._mediaPlaybackStatus === 'Paused' ? 'Paused' : '';
             this.accessible_name = [title + artist, status].filter(Boolean).join(', ');
+            return;
+        }
+
+        const emptyState = this._getEmptyStateInfo();
+        if (emptyState) {
+            this.accessible_name = emptyState.text;
             return;
         }
 
@@ -2491,8 +2651,17 @@ class BaseIndicatorLogic {
      */
     hasLiveIndicator() {
         if (this._destroyed) return false;
-        const hasTask = Boolean((this._enabled && this._hasActiveTask()) || (this._enabled && this._isCompleted));
+        const hasTask = Boolean(this._enabled && (this._hasActiveTask() || this._isCompleted));
         const hasMedia = this._hasDisplayableMedia();
+        if (this._panelViewManaged) {
+            if (this.isHybridMenuActive())
+                return hasTask || hasMedia;
+            if (this._panelView === 'mpris')
+                return hasMedia;
+            if (this._panelView === 'tasks')
+                return hasTask;
+            return false;
+        }
         return hasTask || hasMedia;
     }
 
@@ -2507,6 +2676,13 @@ class BaseIndicatorLogic {
      */
     onMenuZoneEnter() {
         if (this._destroyed) return;
+        if (!this._usesMenuZoneSharing()) {
+            this._stopMenuZoneTracking();
+            this._isPointerInZone = false;
+            if (this._panelView === 'menu')
+                this._syncMenuZone();
+            return;
+        }
         this._beginMenuZoneTracking();
         this._isPointerInZone = true;
         this._cancelLeaveGraceTimer();
@@ -2543,6 +2719,13 @@ class BaseIndicatorLogic {
      */
     onAppMenuEnter() {
         if (this._destroyed) return;
+        if (!this._usesMenuZoneSharing()) {
+            this._stopMenuZoneTracking();
+            this._isPointerInZone = false;
+            if (this._panelView === 'menu')
+                this._syncMenuZone();
+            return;
+        }
         this._beginMenuZoneTracking();
         this._isPointerInZone = true;
         this._cancelLeaveGraceTimer();
@@ -2643,7 +2826,12 @@ class BaseIndicatorLogic {
             this._collapseMenuZone();
             return;
         }
-        const chipOwnsSlot = this.hasLiveIndicator() &&
+        if (!this._usesMenuZoneSharing()) {
+            this._revealMenuZone();
+            return;
+        }
+        const chipOwnsSlot = this._menuIdleHideEnabled &&
+            this.hasLiveIndicator() &&
             !this._isPointerInZone &&
             !this._isPinned &&
             !this.isCardOpen() &&
@@ -2656,39 +2844,35 @@ class BaseIndicatorLogic {
     }
 
     setPanelView(view) {
-        if (!['menu', 'activity', 'vitals'].includes(view))
+        if (!PANEL_MODES.includes(view))
             return;
+        const wasManaged = this._panelViewManaged;
         this._panelViewManaged = true;
-        if (this._panelView === view) {
+        if (wasManaged && this._panelView === view) {
+            this._applyPanelViewPlacement();
+            this._updateUiComponents();
             this._syncVisibility();
             return;
         }
         this._panelView = view;
         this._applyPanelViewPlacement();
 
-        if (view === 'activity') {
-            this._menuZonePresentation = 'full';
-            this._isPointerInZone = false;
-            this._stopMenuZoneTracking();
-            this._cancelLeaveGraceTimer();
-            if (this._isHidden)
-                this.hideChipIn();
-            this._setChipCompressed(false);
-            this._pinChipWidth(false);
-        } else if (view === 'menu') {
-            this._menuZonePresentation = this._isPointerInZone
-                ? (this._hideEnabled ? 'hidden' : 'compact')
-                : 'full';
-            this._applyMenuZonePresentation();
-        } else {
-            this._menuZonePresentation = 'full';
-            this._isPointerInZone = false;
-            this._stopMenuZoneTracking();
-            this._cancelLeaveGraceTimer();
-            if (this._isHidden)
-                this.hideChipIn();
-            this._setChipCompressed(false);
-            this._pinChipWidth(false);
+        this._menuZonePresentation = 'full';
+        this._isPointerInZone = false;
+        this._stopMenuZoneTracking();
+        this._cancelLeaveGraceTimer();
+        if (this._isHidden)
+            this.hideChipIn();
+        this._setChipCompressed(false);
+        this._pinChipWidth(false);
+
+        if (!this._allowsMediaInCurrentView())
+            this._hideMediaCard();
+        if (!this._allowsTasksInCurrentView()) {
+            this._cancelCardDwellTimer();
+            if (this._mode === 'hover')
+                this.setExpanded(false);
+            this.closeDropdown?.();
         }
 
         this._updateUiComponents();
@@ -2832,6 +3016,17 @@ class BaseIndicatorLogic {
 
     onMenuZoneLeave(options = {}) {
         if (this._destroyed || this._isPinned) return;
+        if (!this._usesMenuZoneSharing()) {
+            this._isPointerInZone = false;
+            this._stopMenuZoneTracking();
+            if (this._panelView === 'menu') {
+                this._menuZonePresentation = 'full';
+                this._setChipCompressed(false);
+                this._pinChipWidth(false);
+                this._syncMenuZone();
+            }
+            return;
+        }
 
         // A width transition can move sibling panel buttons away from a
         // stationary pointer. Treat that as one continuous hover zone until
@@ -2977,13 +3172,14 @@ class BaseIndicatorLogic {
     pin() {
         this._isPinned = true;
         if (!this.isCardOpen()) {
-            if (this._isMediaDisplay) {
+            if (this._isMediaDisplay && this._allowsMediaInCurrentView()) {
                 if (typeof this._mediaCard?.showForKeyboardActor === 'function') {
                     this._mediaCard.showForKeyboardActor(this, this._mediaTrack, this._mediaPlaybackStatus);
                 } else if (typeof this._mediaCard?.showForActor === 'function') {
                     this._mediaCard.showForActor(this, this._mediaTrack, this._mediaPlaybackStatus);
                 }
-            } else {
+            } else if (!this._isMediaDisplay && this._allowsTasksInCurrentView() &&
+                       (this._activeTask || this._isCompleted || this._hasActiveTask())) {
                 this.openDropdown();
             }
         }
@@ -3039,6 +3235,8 @@ class BaseIndicatorLogic {
         const isEscape = symbol === keyEscape || symbol === 'Escape' || event?.keyName === 'Escape';
 
         if (isPlainF10) {
+            if (this._isEmptyModePlaceholder)
+                return Clutter?.EVENT_PROPAGATE ?? false;
             this.togglePinned();
             return Clutter?.EVENT_STOP ?? true;
         }
@@ -3068,7 +3266,7 @@ class BaseIndicatorLogic {
     }
 
     openDropdown() {
-        if (this._destroyed) return;
+        if (this._destroyed || this._isEmptyModePlaceholder) return;
         this._buildDropdownMenu();
 
         if (this.menu) {
@@ -3267,7 +3465,7 @@ class BaseIndicatorLogic {
                     x_expand: true,
                     x_align: Clutter?.ActorAlign?.CENTER ?? 0,
                 });
-                const bytesStr = card.bytesText || (card.progress != null ? `${Math.round(card.progress * 100)}%` : '');
+                const bytesStr = card.bytesText || (!card.indeterminate && card.progress != null ? `${Math.round(card.progress * 100)}%` : '');
                 const bytesLabel = new St.Label({
                     text: bytesStr,
                     style_class: 'fuhgawz-popover-stat-bytes',
@@ -3566,8 +3764,8 @@ class BaseIndicatorLogic {
         // Apply placement (unified attaches into appMenuButton._box, standalone registers in statusArea)
         this._applyPlacement();
 
-        // If a live indicator is running, collapse the global menu zone; otherwise keep it revealed.
-        if (this.hasLiveIndicator()) {
+        // If a live indicator is active under menu-zone sharing (unmanaged or Hybrid Unified menu mode), collapse the global menu zone; otherwise keep it revealed.
+        if (this._usesMenuZoneSharing() && this.hasLiveIndicator()) {
             this._collapseMenuZone();
         } else {
             this._revealMenuZone();
@@ -3576,6 +3774,8 @@ class BaseIndicatorLogic {
         // Event delegation: Route indicator clicks & touches inside AppMenuButton to toggle card/dropdown
         if (this._appMenuSignalIds.length === 0 && typeof appMenuButton.connect === 'function') {
             const pId = appMenuButton.connect('button-press-event', (actor, event) => {
+                if (this._placement === 'standalone' || !this._usesMenuZoneSharing() || !this.visible || this._isHidden)
+                    return Clutter ? Clutter.EVENT_PROPAGATE : false;
                 const source = event?.get_source ? event.get_source() : (event?.target || null);
                 if (this._mediaChipUsesButton && this.isDescendantOf(source, this._mediaChip))
                     return Clutter ? Clutter.EVENT_PROPAGATE : false;
@@ -3603,7 +3803,8 @@ class BaseIndicatorLogic {
                             this.toggleMediaCard();
                             return Clutter ? Clutter.EVENT_STOP : true;
                         }
-                    } else if (this._activeTask || this._isCompleted || this._hasActiveTask()) {
+                    } else if (this._allowsTasksInCurrentView() &&
+                               (this._activeTask || this._isCompleted || this._hasActiveTask())) {
                         this.toggleDropdown();
                     }
                     return Clutter ? Clutter.EVENT_STOP : true;
@@ -3611,7 +3812,11 @@ class BaseIndicatorLogic {
                 return Clutter ? Clutter.EVENT_PROPAGATE : false;
             });
             const rId = appMenuButton.connect('button-release-event', (actor, event) => {
+                if (this._placement === 'standalone' || !this._usesMenuZoneSharing())
+                    return Clutter ? Clutter.EVENT_PROPAGATE : false;
                 this.handleHideReturnClick();
+                if (!this.visible || this._isHidden)
+                    return Clutter ? Clutter.EVENT_PROPAGATE : false;
                 const source = event?.get_source ? event.get_source() : (event?.target || null);
                 if (this._isChildButton(source)) {
                     return Clutter ? Clutter.EVENT_STOP : true;
@@ -3619,6 +3824,8 @@ class BaseIndicatorLogic {
                 return Clutter ? Clutter.EVENT_PROPAGATE : false;
             });
             const tId = appMenuButton.connect('touch-event', (actor, event) => {
+                if (this._placement === 'standalone' || !this._usesMenuZoneSharing() || !this.visible || this._isHidden)
+                    return Clutter ? Clutter.EVENT_PROPAGATE : false;
                 const eventType = typeof event?.type === 'function' ? event.type() : event?.type;
                 const source = event?.get_source ? event.get_source() : (event?.target || null);
                 if (this._mediaChipUsesButton && this.isDescendantOf(source, this._mediaChip))
@@ -3644,7 +3851,8 @@ class BaseIndicatorLogic {
                     this.handleHideReturnClick();
                     if (this._isMediaDisplay) {
                         this.toggleMediaCard();
-                    } else if (this._activeTask || this._isCompleted || this._hasActiveTask()) {
+                    } else if (this._allowsTasksInCurrentView() &&
+                               (this._activeTask || this._isCompleted || this._hasActiveTask())) {
                         this.toggleDropdown();
                     }
                     return Clutter ? Clutter.EVENT_STOP : true;
@@ -3730,6 +3938,8 @@ class BaseIndicatorLogic {
         this._applyMediaChipAppearance();
 
         const hasTaskContent = Boolean(this._activeTask || this._isCompleted);
+        const allowTasks = this._allowsTasksInCurrentView();
+        const showTaskChrome = Boolean(allowTasks && this._enabled && hasTaskContent && !this._isMediaDisplay);
 
         if (this._compactLabelWidget) {
             if (this._isMediaDisplay) {
@@ -3745,7 +3955,7 @@ class BaseIndicatorLogic {
                 if (typeof this._compactLabelWidget.hide === 'function')
                     this._compactLabelWidget.hide();
                 this._compactLabelWidget.visible = false;
-            } else if (hasTaskContent) {
+            } else if (showTaskChrome) {
                 this._stopMediaMarquee();
                 this._compactLabelWidget.tooltip_text = '';
                 if (typeof this._compactLabelWidget.show === 'function')
@@ -3769,7 +3979,7 @@ class BaseIndicatorLogic {
                 this._compactLabelWidget.remove_style_class_name?.('fuhgawz-media-indicator-label');
                 this._compactLabelWidget.remove_style_class_name?.('media-paused');
             }
-            if (this._isCompleted) {
+            if (showTaskChrome && this._isCompleted) {
                 if (typeof this._compactLabelWidget.add_style_class_name === 'function') {
                     this._compactLabelWidget.add_style_class_name('completed');
                 }
@@ -3872,7 +4082,7 @@ class BaseIndicatorLogic {
             if (typeof this._progressBar.setCompleted === 'function') {
                 this._progressBar.setCompleted(this._isCompleted);
             }
-            if (this._isCompleted) {
+            if (showTaskChrome && this._isCompleted) {
                 if (typeof this._progressBar.add_style_class_name === 'function') {
                     this._progressBar.add_style_class_name('completed');
                 }
@@ -3880,6 +4090,21 @@ class BaseIndicatorLogic {
                 if (typeof this._progressBar.remove_style_class_name === 'function') {
                     this._progressBar.remove_style_class_name('completed');
                 }
+            }
+
+            if (showTaskChrome) {
+                if (typeof this._progressBar.setIndeterminate === 'function') {
+                    this._progressBar.setIndeterminate(Boolean(!this._isCompleted && this._activeTask?.indeterminate));
+                }
+                if (typeof this._progressBar.show === 'function')
+                    this._progressBar.show();
+                this._progressBar.visible = true;
+            } else {
+                if (typeof this._progressBar.setIndeterminate === 'function')
+                    this._progressBar.setIndeterminate(false);
+                if (typeof this._progressBar.hide === 'function')
+                    this._progressBar.hide();
+                this._progressBar.visible = false;
             }
         }
 
@@ -3894,7 +4119,7 @@ class BaseIndicatorLogic {
             this.remove_style_class_name?.('media-paused');
         }
 
-        if (this._isCompleted) {
+        if (showTaskChrome && this._isCompleted) {
             if (typeof this.add_style_class_name === 'function') {
                 this.add_style_class_name('completed');
             }
@@ -3905,7 +4130,7 @@ class BaseIndicatorLogic {
         }
 
         if (this._actionButton) {
-            if (this._isMediaDisplay || !hasTaskContent) {
+            if (!showTaskChrome) {
                 if (typeof this._actionButton.hide === 'function') this._actionButton.hide();
                 this._actionButton.visible = false;
             } else {
@@ -3933,7 +4158,7 @@ class BaseIndicatorLogic {
             // While the chip shares the slot with a revealed menu it compresses
             // to spinner + status; the full telemetry would fight the menubar
             // for width (see the 2026-10-25 screencast).
-            if (!this._isCompressed && this._isExpanded && this._expandedText) {
+            if (showTaskChrome && !this._isCompressed && this._isExpanded && this._expandedText) {
                 let displayText = this.getDisplayedTelemetryText();
                 const cleanLabel = (this._labelText || '').trim().toLowerCase();
                 const cleanDisplay = (displayText || '').trim().toLowerCase();
@@ -4015,7 +4240,7 @@ class BaseIndicatorLogic {
             } else {
                 this._statusIconWidget.icon_name = iconName;
             }
-            if (this._isMediaDisplay || !hasTaskContent) {
+            if (!showTaskChrome) {
                 if (typeof this._statusIconWidget.hide === 'function')
                     this._statusIconWidget.hide();
                 this._statusIconWidget.visible = false;
@@ -4033,29 +4258,76 @@ class BaseIndicatorLogic {
                 this._sliderToggleIcon.icon_name = this.getSliderToggleIconName();
             }
 
-            if (this._mode === 'slider') {
+            if (this._mode === 'slider' && showTaskChrome) {
                 if (typeof this._sliderToggleWidget.show === 'function') {
                     this._sliderToggleWidget.show();
                 } else {
                     this._sliderToggleWidget.visible = true;
                 }
+                this._sliderToggleWidget.visible = true;
             } else {
                 if (typeof this._sliderToggleWidget.hide === 'function') {
                     this._sliderToggleWidget.hide();
                 } else {
                     this._sliderToggleWidget.visible = false;
                 }
+                this._sliderToggleWidget.visible = false;
             }
         }
-        if (this._panelView === 'vitals' || (this._panelView === 'activity' && !this.hasLiveIndicator())) {
+        const emptyState = this._getEmptyStateInfo();
+        this._isEmptyModePlaceholder = Boolean(emptyState);
+
+        if (this._emptyStatePill) {
+            if (emptyState) {
+                if (this._emptyStateIcon) {
+                    if (typeof this._emptyStateIcon.set_icon_name === 'function')
+                        this._emptyStateIcon.set_icon_name(emptyState.iconName);
+                    else
+                        this._emptyStateIcon.icon_name = emptyState.iconName;
+                }
+                if (this._emptyStateLabel) {
+                    if (typeof this._emptyStateLabel.set_text === 'function')
+                        this._emptyStateLabel.set_text(emptyState.text);
+                    else
+                        this._emptyStateLabel.text = emptyState.text;
+                }
+                this._emptyStatePill.show?.();
+                this._emptyStatePill.visible = true;
+            } else {
+                this._emptyStatePill.hide?.();
+                this._emptyStatePill.visible = false;
+            }
+        }
+
+        if (emptyState) {
+            this.add_style_class_name?.('fuhgawz-mode-empty');
+            if (typeof this.can_focus === 'boolean')
+                this.can_focus = false;
+        } else {
+            this.remove_style_class_name?.('fuhgawz-mode-empty');
+            if (typeof this.can_focus === 'boolean')
+                this.can_focus = true;
+        }
+
+        const hasModeTask = allowTasks && this._enabled && hasTaskContent;
+        const hasModeMedia = this._allowsMediaInCurrentView() && this._isMediaDisplay;
+        const hasModeContent = Boolean(hasModeTask || hasModeMedia || emptyState);
+        if (this._panelViewManaged && !hasModeContent) {
             this.opacity = 0;
             this.visible = false;
             this.hide?.();
-        } else if (this._panelView === 'activity' ||
-            (this._panelView === 'menu' && this.hasLiveIndicator() && !this._isHidden)) {
+            if (this._placement === 'standalone' && this.container && this.container !== this) {
+                this.container.hide?.();
+                this.container.visible = false;
+            }
+        } else if (this._panelViewManaged && hasModeContent && !this._isHidden) {
             this.opacity = 255;
             this.visible = true;
             this.show?.();
+            if (this._placement === 'standalone' && this.container && this.container !== this) {
+                this.container.show?.();
+                this.container.visible = true;
+            }
         }
         this._updateAccessibleName();
     }
@@ -4290,6 +4562,8 @@ class BaseIndicatorLogic {
             this._menuKeyId = 0;
         }
 
+        const main = this._getMain();
+
         if (this.menu) {
             if (this._menuOpenStateId && typeof this.menu.disconnect === 'function') {
                 try {
@@ -4302,6 +4576,11 @@ class BaseIndicatorLogic {
                     this.menuManager.removeMenu(this.menu);
                 } catch (e) {}
                 this.menuManager = null;
+            }
+            if (main?.panel?.menuManager && typeof main.panel.menuManager.removeMenu === 'function') {
+                try {
+                    main.panel.menuManager.removeMenu(this.menu);
+                } catch (e) {}
             }
             try {
                 this.menu.destroy();
@@ -4322,16 +4601,21 @@ class BaseIndicatorLogic {
             this._progressBar = null;
         }
 
-        const main = this._getMain();
         if (main?.panel) {
             if (main.panel.statusArea && main.panel.statusArea['fuhgawz-task-indicator']) {
                 delete main.panel.statusArea['fuhgawz-task-indicator'];
+            }
+            const targetChild = this.container || this;
+            const targetParent = typeof targetChild.get_parent === 'function' ? targetChild.get_parent() : targetChild._parent;
+            if (targetParent === main.panel._leftBox && typeof main.panel._leftBox.remove_child === 'function') {
+                try { main.panel._leftBox.remove_child(targetChild); } catch (e) {}
             }
             const indicatorParent = typeof this.get_parent === 'function' ? this.get_parent() : this._parent;
             if (indicatorParent === main.panel._leftBox) {
                 try { main.panel._leftBox.remove_child(this); } catch (e) {}
             }
         }
+        this._registeredStatusAreaPanel = null;
 
         const myParent = (typeof this.get_parent === 'function')
             ? this.get_parent()
@@ -4612,6 +4896,31 @@ if (hasStWidget) {
                 }
                 this._box.add_child(this._actionButton);
 
+                this._emptyStatePill = new St.BoxLayout({
+                    style_class: 'fuhgawz-mode-empty-pill',
+                    reactive: false,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                this._emptyStateIcon = new St.Icon({
+                    style_class: 'fuhgawz-mode-empty-icon',
+                    icon_name: 'audio-x-generic-symbolic',
+                    reactive: false,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                this._emptyStateLabel = new St.Label({
+                    text: '',
+                    style_class: 'fuhgawz-mode-empty-label',
+                    reactive: false,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                if (this._emptyStateLabel.clutter_text)
+                    this._emptyStateLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+                this._emptyStatePill.add_child(this._emptyStateIcon);
+                this._emptyStatePill.add_child(this._emptyStateLabel);
+                this._emptyStatePill.hide();
+                this._emptyStatePill.visible = false;
+                this._box.add_child(this._emptyStatePill);
+
                 this.add_child(this._box);
 
                 this.connect('button-press-event', (actor, event) => {
@@ -4647,7 +4956,9 @@ if (hasStWidget) {
 
             vfunc_allocate(box) {
                 super.vfunc_allocate(box);
-                if (this._progressBar && this._progressBar.visible && (this._progressBar.get_parent() === this || this._progressBar._parent === this)) {
+                const allowTasks = this._allowsTasksInCurrentView();
+                if (this._progressBar && this._progressBar.visible && allowTasks && !this._isMediaDisplay &&
+                    (this._progressBar.get_parent() === this || this._progressBar._parent === this)) {
                     const availWidth = box.x2 - box.x1;
                     const availHeight = box.y2 - box.y1;
                     const pbBox = new (Clutter?.ActorBox ?? Object)();
@@ -4967,6 +5278,25 @@ if (hasStWidget) {
                     this._handleActionButtonClicked();
                     return Clutter ? Clutter.EVENT_STOP : true;
                 });
+
+                this._emptyStateIcon = {
+                    icon_name: 'audio-x-generic-symbolic',
+                    style_class: 'fuhgawz-mode-empty-icon',
+                    set_icon_name(name) { this.icon_name = name; },
+                };
+                this._emptyStateLabel = {
+                    text: '',
+                    style_class: 'fuhgawz-mode-empty-label',
+                    set_text(val) { this.text = String(val ?? ''); },
+                    get_text() { return this.text; },
+                };
+                this._emptyStatePill = {
+                    style_class: 'fuhgawz-mode-empty-pill',
+                    visible: false,
+                    reactive: false,
+                    show() { this.visible = true; },
+                    hide() { this.visible = false; },
+                };
 
                 this.contains = (actor) => {
                     return actor === this || this.children.includes(actor) || actor === this._sliderToggleWidget || actor === this._actionButton;

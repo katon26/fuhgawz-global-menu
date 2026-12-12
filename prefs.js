@@ -12,6 +12,7 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 
 import { ExtensionPreferences, gettext as _ } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import { MAX_SELECTED_SENSORS, SystemMetricsProvider, normalizeSelectedSensorIds } from './src/systemMetricsProvider.js';
 
 function loadIconsMetadata(sourcePath) {
     const textDecoder = new TextDecoder();
@@ -311,8 +312,29 @@ function createAboutPage(window, extensionPath, metadata, gettextFunc) {
     return aboutPage;
 }
 
+function formatMetricSensorSubtitle(sensor, duplicateLabels, gettextFunc) {
+    const categoryNames = {
+        processor: gettextFunc('Processor'),
+        memory: gettextFunc('Memory'),
+        system: gettextFunc('System'),
+        network: gettextFunc('Network'),
+        storage: gettextFunc('Storage'),
+        gpu: gettextFunc('GPU'),
+        battery: gettextFunc('Battery'),
+        temperature: gettextFunc('Temperature'),
+        fan: gettextFunc('Fan Speed'),
+        voltage: gettextFunc('Voltage'),
+    };
+    const parts = [categoryNames[sensor.category] || gettextFunc('Sensor')];
+    if (sensor.unit)
+        parts.push(sensor.unit);
+    if (duplicateLabels.has(sensor.label) && sensor.id)
+        parts.push(sensor.id);
+    return parts.join(' · ');
+}
+
 // ── Page 2: Global Menu ───────────────────────────────────────────────────────
-function createGlobalMenuPage(settings, gettextFunc) {
+function createGlobalMenuPage(settings, gettextFunc, window = null) {
     const page = new Adw.PreferencesPage({
         title: gettextFunc('Global Menu'),
         icon_name: 'preferences-system-symbolic',
@@ -449,7 +471,50 @@ function createGlobalMenuPage(settings, gettextFunc) {
     );
     taskIndicatorGroup.add(taskIndicatorRow);
 
-    // Combo row for task-indicator-placement
+    // Combo row for panel-mode-behavior (Strict Isolation vs Hybrid Unified)
+    const panelModeBehaviorList = new Gtk.StringList();
+    panelModeBehaviorList.append(gettextFunc('Strict Isolation'));
+    panelModeBehaviorList.append(gettextFunc('Hybrid Unified'));
+
+    const panelModeBehaviors = ['strict', 'hybrid'];
+    const readPanelModeBehavior = () => {
+        try {
+            const val = settings.get_string('panel-mode-behavior');
+            return panelModeBehaviors.includes(val) ? val : 'strict';
+        } catch (error) {
+            return 'strict';
+        }
+    };
+    const initialBehaviorIndex = Math.max(0, panelModeBehaviors.indexOf(readPanelModeBehavior()));
+
+    const panelModeBehaviorRow = new Adw.ComboRow({
+        title: gettextFunc('Panel Mode Behavior'),
+        subtitle: gettextFunc('Strict Isolation keeps Global Menu separate from Media and Tasks; Hybrid Unified allows live indicators inside Global Menu mode while scrolled views stay standalone.'),
+        model: panelModeBehaviorList,
+        selected: initialBehaviorIndex,
+    });
+    panelModeBehaviorRow.connect('notify::selected', (widget) => {
+        if (widget.selected < 0 || widget.selected >= panelModeBehaviors.length) {
+            return;
+        }
+        const behavior = panelModeBehaviors[widget.selected];
+        if (readPanelModeBehavior() !== behavior) {
+            settings.set_string('panel-mode-behavior', behavior);
+        }
+    });
+    const panelModeBehaviorSignalId = settings.connect('changed::panel-mode-behavior', () => {
+        const behavior = readPanelModeBehavior();
+        const idx = panelModeBehaviors.indexOf(behavior);
+        if (idx !== -1 && panelModeBehaviorRow.selected !== idx) {
+            panelModeBehaviorRow.selected = idx;
+        }
+    });
+    panelModeBehaviorRow.connect('unrealize', () => {
+        try { settings.disconnect(panelModeBehaviorSignalId); } catch (error) {}
+    });
+    taskIndicatorGroup.add(panelModeBehaviorRow);
+
+    // Combo row for task-indicator-placement (active in Hybrid Unified mode)
     const placementList = new Gtk.StringList();
     placementList.append(gettextFunc('Unified Capsule (Inside AppMenu)'));
     placementList.append(gettextFunc('Dedicated Slot (Beside AppMenu)'));
@@ -460,10 +525,11 @@ function createGlobalMenuPage(settings, gettextFunc) {
 
     const placementRow = new Adw.ComboRow({
         title: gettextFunc('Indicator Placement'),
-        subtitle: gettextFunc('Choose between embedding inside the application menu or placing in a dedicated top bar slot.'),
+        subtitle: gettextFunc('Used in Hybrid Unified mode to embed inside the App Menu or use a dedicated slot beside it.'),
         model: placementList,
         selected: initialPlacementIndex,
     });
+    placementRow.sensitive = readPanelModeBehavior() === 'hybrid';
     placementRow.connect('notify::selected', (widget) => {
         if (widget.selected < 0 || widget.selected >= indicatorPlacements.length) {
             return;
@@ -473,12 +539,19 @@ function createGlobalMenuPage(settings, gettextFunc) {
             settings.set_string('task-indicator-placement', placement);
         }
     });
-    settings.connect('changed::task-indicator-placement', () => {
+    const placementSettingsSignalId = settings.connect('changed::task-indicator-placement', () => {
         const placement = settings.get_string('task-indicator-placement');
         const idx = indicatorPlacements.indexOf(placement);
         if (idx !== -1 && placementRow.selected !== idx) {
             placementRow.selected = idx;
         }
+    });
+    const placementBehaviorSignalId = settings.connect('changed::panel-mode-behavior', () => {
+        placementRow.sensitive = readPanelModeBehavior() === 'hybrid';
+    });
+    placementRow.connect('unrealize', () => {
+        try { settings.disconnect(placementSettingsSignalId); } catch (error) {}
+        try { settings.disconnect(placementBehaviorSignalId); } catch (error) {}
     });
     taskIndicatorGroup.add(placementRow);
 
@@ -727,27 +800,41 @@ function createGlobalMenuPage(settings, gettextFunc) {
     // Switch row for menu-hide-when-idle
     const menuIdleRow = new Adw.SwitchRow({
         title: gettextFunc('Hide the Global Menu When Idle'),
-        subtitle: gettextFunc('The menu only appears while the pointer is over its slot; a running live indicator takes the space instead.'),
+        subtitle: gettextFunc('Used in Hybrid Unified mode: the menu appears while hovered and a live indicator takes the space when idle.'),
     });
+    menuIdleRow.sensitive = readPanelModeBehavior() === 'hybrid';
     settings.bind(
         'menu-hide-when-idle',
         menuIdleRow,
         'active',
         Gio.SettingsBindFlags.DEFAULT
     );
+    const menuIdleBehaviorSignalId = settings.connect('changed::panel-mode-behavior', () => {
+        menuIdleRow.sensitive = readPanelModeBehavior() === 'hybrid';
+    });
+    menuIdleRow.connect('unrealize', () => {
+        try { settings.disconnect(menuIdleBehaviorSignalId); } catch (error) {}
+    });
     mediaGroup.add(menuIdleRow);
 
     // Switch row for indicator-hide-on-hover
     const hideRow = new Adw.SwitchRow({
         title: gettextFunc('Hide the Indicator When the Menu Appears'),
-        subtitle: gettextFunc('Off keeps the live indicator on screen next to the menu; on lets the menu take the slot.'),
+        subtitle: gettextFunc('Used in Hybrid Unified mode: off keeps the live indicator next to the menu; on lets the menu take the slot.'),
     });
+    hideRow.sensitive = readPanelModeBehavior() === 'hybrid';
     settings.bind(
         'indicator-hide-on-hover',
         hideRow,
         'active',
         Gio.SettingsBindFlags.DEFAULT
     );
+    const hideBehaviorSignalId = settings.connect('changed::panel-mode-behavior', () => {
+        hideRow.sensitive = readPanelModeBehavior() === 'hybrid';
+    });
+    hideRow.connect('unrealize', () => {
+        try { settings.disconnect(hideBehaviorSignalId); } catch (error) {}
+    });
     mediaGroup.add(hideRow);
 
     // Combo row for indicator-hide-return
@@ -782,16 +869,185 @@ function createGlobalMenuPage(settings, gettextFunc) {
             hideReturnRow.selected = idx;
         }
     });
+    const syncHideReturnSensitivity = () => {
+        hideReturnRow.sensitive = readPanelModeBehavior() === 'hybrid' &&
+            settings.get_boolean('indicator-hide-on-hover');
+    };
+    syncHideReturnSensitivity();
+    const hideReturnHoverSignalId = settings.connect('changed::indicator-hide-on-hover', syncHideReturnSensitivity);
+    const hideReturnBehaviorSignalId = settings.connect('changed::panel-mode-behavior', syncHideReturnSensitivity);
     hideReturnRow.connect('unrealize', () => {
         try { settings.disconnect(hideReturnSignalId); } catch (error) {}
+        try { settings.disconnect(hideReturnHoverSignalId); } catch (error) {}
+        try { settings.disconnect(hideReturnBehaviorSignalId); } catch (error) {}
     });
-    settings.bind(
-        'indicator-hide-on-hover',
-        hideReturnRow,
-        'sensitive',
-        Gio.SettingsBindFlags.DEFAULT
-    );
     mediaGroup.add(hideReturnRow);
+
+    // Group 6: System Metrics
+    const metricsGroup = new Adw.PreferencesGroup({
+        title: gettextFunc('System Metrics'),
+        description: gettextFunc('Choose up to 3 native system sensors for the top panel metrics pill.'),
+    });
+    page.add(metricsGroup);
+
+    const metricsStatusRow = new Adw.ActionRow({
+        title: GLib.markup_escape_text(gettextFunc('Discovering system sensors…'), -1),
+        subtitle: GLib.markup_escape_text(gettextFunc('Reading available procfs and sysfs sensors.'), -1),
+    });
+    const metricsStatusIcon = new Gtk.Image({
+        icon_name: 'content-loading-symbolic',
+        valign: Gtk.Align.CENTER,
+    });
+    metricsStatusRow.add_prefix(metricsStatusIcon);
+    metricsGroup.add(metricsStatusRow);
+
+    const metricsProvider = new SystemMetricsProvider();
+    const sensorRowMap = new Map();
+    let discoveredSensors = [];
+    let metricsDisposed = false;
+    let syncingMetricRows = false;
+    let metricsSettingsSignalId = 0;
+    let metricsCloseSignalId = 0;
+
+    const getStoredSelected = () => {
+        try {
+            return settings.get_strv('system-metric-sensors');
+        } catch (error) {
+            return ['cpu_usage', 'mem_usage', 'load_1m'];
+        }
+    };
+
+    const updateMetricsStatusRow = (selectedIds) => {
+        if (discoveredSensors.length === 0) {
+            metricsStatusIcon.set_from_icon_name('dialog-warning-symbolic');
+            metricsStatusRow.set_title(GLib.markup_escape_text(gettextFunc('System metrics unavailable'), -1));
+            metricsStatusRow.set_subtitle(GLib.markup_escape_text(
+                gettextFunc('No readable procfs or sysfs sensors were found on this system.'), -1
+            ));
+            return;
+        }
+        if (discoveredSensors.length === 1 && discoveredSensors[0].id === 'cpu_usage') {
+            metricsStatusIcon.set_from_icon_name('dialog-information-symbolic');
+            metricsStatusRow.set_title(GLib.markup_escape_text(gettextFunc('Only CPU utilization available'), -1));
+            metricsStatusRow.set_subtitle(GLib.markup_escape_text(
+                gettextFunc('Additional hardware sensors were not exposed by this kernel or environment.'), -1
+            ));
+            return;
+        }
+        metricsStatusIcon.set_from_icon_name('utilities-system-monitor-symbolic');
+        metricsStatusRow.set_title(GLib.markup_escape_text(
+            `${gettextFunc('Selected Sensors')} (${selectedIds.length} / ${MAX_SELECTED_SENSORS})`, -1
+        ));
+        const limitNote = selectedIds.length >= MAX_SELECTED_SENSORS
+            ? gettextFunc('Maximum of 3 sensors selected. Deselect one to choose another.')
+            : gettextFunc('Up to 3 sensors appear in the panel pill. Unavailable sensors fall back to CPU.');
+        metricsStatusRow.set_subtitle(GLib.markup_escape_text(limitNote, -1));
+    };
+
+    const syncMetricRowsFromSettings = () => {
+        if (metricsDisposed)
+            return;
+        const effectiveSelected = normalizeSelectedSensorIds(getStoredSelected(), discoveredSensors);
+        const activeSet = new Set(effectiveSelected);
+        const atCap = effectiveSelected.length >= MAX_SELECTED_SENSORS;
+
+        syncingMetricRows = true;
+        try {
+            for (const [id, row] of sensorRowMap.entries()) {
+                const isActive = activeSet.has(id);
+                if (row.active !== isActive)
+                    row.active = isActive;
+                row.sensitive = isActive || !atCap;
+            }
+            updateMetricsStatusRow(effectiveSelected);
+        } finally {
+            syncingMetricRows = false;
+        }
+    };
+
+    const cleanupMetrics = () => {
+        if (metricsDisposed)
+            return;
+        metricsDisposed = true;
+        if (metricsSettingsSignalId) {
+            try { settings.disconnect(metricsSettingsSignalId); } catch (error) {}
+            metricsSettingsSignalId = 0;
+        }
+        if (window && metricsCloseSignalId) {
+            try { window.disconnect(metricsCloseSignalId); } catch (error) {}
+            metricsCloseSignalId = 0;
+        }
+        try { metricsProvider.destroy(); } catch (error) {}
+    };
+
+    metricsGroup.connect('unrealize', cleanupMetrics);
+    if (window && typeof window.connect === 'function') {
+        metricsCloseSignalId = window.connect('close-request', () => {
+            cleanupMetrics();
+            return false;
+        });
+    }
+
+    metricsSettingsSignalId = settings.connect('changed::system-metric-sensors', syncMetricRowsFromSettings);
+
+    (async () => {
+        try {
+            const sensors = await metricsProvider.discoverSensors();
+            if (metricsDisposed)
+                return;
+
+            discoveredSensors = Array.isArray(sensors) ? sensors : [];
+            const labelCounts = new Map();
+            for (const sensor of discoveredSensors)
+                labelCounts.set(sensor.label, (labelCounts.get(sensor.label) || 0) + 1);
+            const duplicateLabels = new Set(
+                Array.from(labelCounts.entries())
+                    .filter(([, count]) => count > 1)
+                    .map(([label]) => label)
+            );
+
+            for (const sensor of discoveredSensors) {
+                const row = new Adw.SwitchRow({
+                    title: GLib.markup_escape_text(sensor.label, -1),
+                    subtitle: GLib.markup_escape_text(
+                        formatMetricSensorSubtitle(sensor, duplicateLabels, gettextFunc), -1
+                    ),
+                });
+                sensorRowMap.set(sensor.id, row);
+                row.connect('notify::active', (widget) => {
+                    if (syncingMetricRows || metricsDisposed)
+                        return;
+                    const current = normalizeSelectedSensorIds(getStoredSelected(), discoveredSensors);
+                    let next;
+                    if (widget.active) {
+                        if (current.includes(sensor.id)) {
+                            next = current;
+                        } else if (current.length >= MAX_SELECTED_SENSORS) {
+                            syncingMetricRows = true;
+                            widget.active = false;
+                            syncingMetricRows = false;
+                            return;
+                        } else {
+                            next = normalizeSelectedSensorIds([...current, sensor.id], discoveredSensors);
+                        }
+                    } else {
+                        const remaining = current.filter(id => id !== sensor.id);
+                        next = normalizeSelectedSensorIds(remaining, discoveredSensors);
+                    }
+                    settings.set_strv('system-metric-sensors', next);
+                    syncMetricRowsFromSettings();
+                });
+                metricsGroup.add(row);
+            }
+
+            syncMetricRowsFromSettings();
+        } catch (error) {
+            if (!metricsDisposed) {
+                discoveredSensors = [];
+                updateMetricsStatusRow([]);
+            }
+        }
+    })();
 
     return page;
 }
@@ -1384,7 +1640,7 @@ export default class FUHGlobeExtensionPreferences extends ExtensionPreferences {
         const gettextFunc = this.gettext ? this.gettext.bind(this) : _;
 
         const aboutPage = createAboutPage(window, this.path, this.metadata, gettextFunc);
-        const globalMenuPage = createGlobalMenuPage(settings, gettextFunc);
+        const globalMenuPage = createGlobalMenuPage(settings, gettextFunc, window);
         const systemMenuPage = new SystemMenuPage(settings, this.path, gettextFunc);
 
         window.add(aboutPage);

@@ -4,6 +4,7 @@ import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 import Shell from 'gi://Shell';
 import { Extension, gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -28,7 +29,16 @@ import { HoverSubMenuMenuItem } from './src/hoverSubMenu.js';
 import { TaskManager } from './src/taskManager.js';
 import { MediaManager } from './src/mediaManager.js';
 import { TaskIndicatorButton } from './src/taskIndicatorButton.js';
+import { TerminalTaskSource } from './src/terminalTaskSource.js';
+import {
+    DEFAULT_METRIC_SENSOR_IDS,
+    MAX_SELECTED_SENSORS,
+    SystemMetricsProvider,
+    buildMetricPillSegments,
+    normalizeSelectedSensorIds,
+} from './src/systemMetricsProvider.js';
 import { bindPanelScrollCapture, isPanelMenuScrollEvent } from './src/panelScrollBinding.js';
+import { PANEL_MODES, nextPanelMode } from './src/panelModes.js';
 
 // ── D-Bus Interface XML ──────────────────────────────────────────────────────
 
@@ -409,7 +419,7 @@ class AppMenuButton extends PanelMenu.Button {
 
         let appLabel = this._resolveAppLabel(metaWindow, profile, app);
         this.accessible_name = appLabel || _('Application Menu');
-        this.tooltip_text = _('Scroll to switch between the application menu, live activity, and system metrics');
+        this.tooltip_text = _('Scroll to switch between global menu, media, live tasks, and system metrics');
 
         this._label = new St.Label({
             text: appLabel,
@@ -437,16 +447,17 @@ class AppMenuButton extends PanelMenu.Button {
         }
 
         this.connect('button-press-event', (actor, event) => {
+            const indicatorEmbedded = this._hasEmbeddedIndicator();
             const source = event?.get_source ? event.get_source() : (event?.target || null);
-            if (this._taskIndicator?._mediaChipUsesButton && this._isMediaChipActor(source)) {
+            if (indicatorEmbedded && this._taskIndicator._mediaChipUsesButton && this._isMediaChipActor(source)) {
                 // Keep this event on the St.Button. Its clicked signal opens
                 // the media card after a complete press/release activation.
                 return Clutter ? Clutter.EVENT_PROPAGATE : false;
             }
-            if (this._taskIndicator?._mediaChipUsesButton && this._taskIndicator?._mediaChip?.pressed)
+            if (indicatorEmbedded && this._taskIndicator._mediaChipUsesButton && this._taskIndicator._mediaChip?.pressed)
                 return Clutter ? Clutter.EVENT_PROPAGATE : false;
-            let isIndicator = this._isIndicatorActor(source);
-            if (!isIndicator) {
+            let isIndicator = indicatorEmbedded && this._isIndicatorActor(source);
+            if (!isIndicator && indicatorEmbedded) {
                 try {
                     const coords = event?.get_coords?.();
                     const x = coords?.[0] ?? -1;
@@ -475,21 +486,22 @@ class AppMenuButton extends PanelMenu.Button {
                 return Clutter ? Clutter.EVENT_STOP : true;
             }
 
-            if (this.menu && typeof this.menu.toggle === 'function') {
+            if (this._window && this.menu && typeof this.menu.toggle === 'function') {
                 this.menu.toggle();
             }
             return Clutter ? Clutter.EVENT_STOP : true;
         });
 
         this.connect('touch-event', (actor, event) => {
+            const indicatorEmbedded = this._hasEmbeddedIndicator();
             const eventType = typeof event?.type === 'function' ? event.type() : event?.type;
             const source = event?.get_source ? event.get_source() : (event?.target || null);
-            if (this._taskIndicator?._mediaChipUsesButton && this._isMediaChipActor(source))
+            if (indicatorEmbedded && this._taskIndicator._mediaChipUsesButton && this._isMediaChipActor(source))
                 return Clutter ? Clutter.EVENT_PROPAGATE : false;
-            if (this._taskIndicator?._mediaChipUsesButton && this._taskIndicator?._mediaChip?.pressed)
+            if (indicatorEmbedded && this._taskIndicator._mediaChipUsesButton && this._taskIndicator._mediaChip?.pressed)
                 return Clutter ? Clutter.EVENT_PROPAGATE : false;
-            let isIndicator = this._isIndicatorActor(source);
-            if (!isIndicator) {
+            let isIndicator = indicatorEmbedded && this._isIndicatorActor(source);
+            if (!isIndicator && indicatorEmbedded) {
                 try {
                     const coords = event?.get_coords?.();
                     const x = coords?.[0] ?? -1;
@@ -519,7 +531,7 @@ class AppMenuButton extends PanelMenu.Button {
                 return Clutter ? Clutter.EVENT_STOP : true;
             }
             if (eventType === Clutter?.EventType?.TOUCH_END || eventType === 11) {
-                if (this.menu && typeof this.menu.toggle === 'function') {
+                if (this._window && this.menu && typeof this.menu.toggle === 'function') {
                     this.menu.toggle();
                 }
                 return Clutter ? Clutter.EVENT_STOP : true;
@@ -530,30 +542,46 @@ class AppMenuButton extends PanelMenu.Button {
         if (this.menu && typeof this.menu.toggle === 'function') {
             const origToggle = this.menu.toggle.bind(this.menu);
             this.menu.toggle = () => {
-                if (this._taskIndicator && this._taskIndicator._childClickInProgress) {
+                if (!this._window) {
                     return;
                 }
-                const event = Clutter?.get_current_event ? Clutter.get_current_event() : null;
-                if (event) {
-                    const source = event.get_source ? event.get_source() : (event.target || null);
-                    if (this._isIndicatorActor(source)) {
-                        return;
-                    }
+                const indicatorEmbedded = this._hasEmbeddedIndicator();
+                if (indicatorEmbedded && this._taskIndicator._childClickInProgress) {
+                    return;
                 }
-                try {
-                    const [x, y] = global.get_pointer ? global.get_pointer() : [-1, -1];
-                    if (this._isIndicatorAtPoint(x, y)) {
-                        return;
+                if (indicatorEmbedded) {
+                    const event = Clutter?.get_current_event ? Clutter.get_current_event() : null;
+                    if (event) {
+                        const source = event.get_source ? event.get_source() : (event.target || null);
+                        if (this._isIndicatorActor(source)) {
+                            return;
+                        }
                     }
-                } catch (e) {}
+                    try {
+                        const [x, y] = global.get_pointer ? global.get_pointer() : [-1, -1];
+                        if (this._isIndicatorAtPoint(x, y)) {
+                            return;
+                        }
+                    } catch (e) {}
+                }
                 return origToggle();
             };
         }
 
+        this._destroyed = false;
         this._idleRevealed = true;
         this._idleInitialised = false;
         this._idleRevealMs = 180;
         this._panelView = 'menu';
+
+        this.connect('destroy', () => {
+            this._destroyed = true;
+            this._window = null;
+            this._profile = null;
+            this._dispatcher = null;
+            this._globalMenu = null;
+            this._taskIndicator = null;
+        });
 
         this.connect('scroll-event', (_actor, event) => {
             return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
@@ -574,7 +602,7 @@ class AppMenuButton extends PanelMenu.Button {
         });
 
         if (!metaWindow) {
-            this.hide();
+            this._syncPanelHostVisibility();
         }
     }
 
@@ -590,8 +618,15 @@ class AppMenuButton extends PanelMenu.Button {
         if (this._destroyed)
             return;
         // Alternative panel views own this reserved area until the user
-        // scrolls back to the application menu.
-        const next = this._panelView === 'menu' && Boolean(revealed);
+        // scrolls back to the application menu. Under Strict Isolation
+        // (_panelViewManaged without Hybrid Unified), menu mode never collapses the global menu list.
+        const strictIsolatedMenu = Boolean(
+            this._taskIndicator?._panelViewManaged &&
+            !this._taskIndicator?.isHybridMenuActive?.()
+        );
+        const next = this._panelView === 'menu' && (
+            strictIsolatedMenu ? true : Boolean(revealed)
+        );
         if (!force && this._idleRevealed === next && this._idleInitialised)
             return;
         this._idleRevealed = next;
@@ -624,16 +659,28 @@ class AppMenuButton extends PanelMenu.Button {
                 slot.opacity = 0;
                 slot.visible = false;
                 slot.hide?.();
+                if (slot.container && slot.container !== slot) {
+                    slot.container.visible = false;
+                    slot.container.hide?.();
+                }
                 continue;
             }
             const isActive = i < activeCount && slot._mode !== null;
             if (!isActive) {
                 slot.visible = false;
                 slot.hide?.();
+                if (slot.container && slot.container !== slot) {
+                    slot.container.visible = false;
+                    slot.container.hide?.();
+                }
                 continue;
             }
             slot.visible = true;
             slot.show?.();
+            if (slot.container && slot.container !== slot) {
+                slot.container.visible = true;
+                slot.container.show?.();
+            }
             if (!animate) {
                 slot.opacity = next ? 255 : 0;
             } else {
@@ -656,10 +703,18 @@ class AppMenuButton extends PanelMenu.Button {
                 slot.opacity = 0;
                 slot.visible = false;
                 slot.hide?.();
+                if (slot.container && slot.container !== slot) {
+                    slot.container.visible = false;
+                    slot.container.hide?.();
+                }
                 continue;
             }
             slot.visible = true;
             slot.show?.();
+            if (slot.container && slot.container !== slot) {
+                slot.container.visible = true;
+                slot.container.show?.();
+            }
             if (!animate) {
                 slot.opacity = next ? 255 : 0;
             } else {
@@ -700,17 +755,23 @@ class AppMenuButton extends PanelMenu.Button {
     }
 
     setPanelView(view) {
+        if (this._destroyed)
+            return;
         this._panelView = view;
         this._syncPanelHostVisibility();
         if (view === 'menu') {
-            if (this._taskIndicator?._syncMenuZone)
-                this._taskIndicator._syncMenuZone();
-            else
-                this.setIdleRevealed(true, { animate: true, force: true });
-            // Alternate views hide menu actors outright. Re-show them even if
-            // the logical idle state was already false while that view owned
-            // the panel slot.
-            this.setIdleRevealed(this._idleRevealed, { animate: false, force: true });
+            if (this._taskIndicator?._panelViewManaged && !this._taskIndicator?.isHybridMenuActive?.()) {
+                this.setIdleRevealed(true, { animate: false, force: true });
+            } else {
+                if (this._taskIndicator?._syncMenuZone)
+                    this._taskIndicator._syncMenuZone();
+                else
+                    this.setIdleRevealed(true, { animate: true, force: true });
+                // Alternate views hide menu actors outright. Re-show them even if
+                // the logical idle state was already false while that view owned
+                // the panel slot.
+                this.setIdleRevealed(this._idleRevealed, { animate: false, force: true });
+            }
         } else {
             this.setIdleRevealed(false, { animate: true, force: true });
         }
@@ -719,9 +780,11 @@ class AppMenuButton extends PanelMenu.Button {
     _syncPanelHostVisibility() {
         const hasWindow = Boolean(this._window);
         // App identity is a persistent panel entity, not one of the scroll
-        // modes. The menu list, MPRIS indicator, and system metrics each own
-        // their separate slots and visibility lifecycle.
+        // modes. In Hybrid Unified menu mode, keep the host visible if an
+        // embedded live indicator is displayed while still hiding app identity
+        // when no window is focused.
         const showAppIdentity = hasWindow;
+        const showHost = hasWindow || Boolean(this._hasEmbeddedIndicator?.());
 
         if (this._label) {
             this._label.visible = showAppIdentity;
@@ -738,7 +801,15 @@ class AppMenuButton extends PanelMenu.Button {
                 this._icon.hide?.();
         }
 
-        if (showAppIdentity)
+        if (this.container && this.container !== this) {
+            this.container.visible = showHost;
+            if (showHost)
+                this.container.show?.();
+            else
+                this.container.hide?.();
+        }
+        this.visible = showHost;
+        if (showHost)
             this.show();
         else
             this.hide();
@@ -748,8 +819,19 @@ class AppMenuButton extends PanelMenu.Button {
         this._idleRevealMs = Math.max(0, Number(ms) || 0);
     }
 
+    _hasEmbeddedIndicator() {
+        return Boolean(
+            this._taskIndicator &&
+            this._taskIndicator.visible !== false &&
+            !this._taskIndicator._isHidden &&
+            this._taskIndicator._placement !== 'standalone' &&
+            (!this._taskIndicator._panelViewManaged || Boolean(this._taskIndicator.isHybridMenuActive?.()))
+        );
+    }
+
     _isIndicatorActor(source) {
-        if (!source || !this._taskIndicator) return false;
+        if (!source || !this._hasEmbeddedIndicator())
+            return false;
         const target = this._taskIndicator;
         if (source === target || source === this._taskIndicator._box || source === this._taskIndicator._mediaChip) return true;
         if (typeof target.contains === 'function') {
@@ -783,7 +865,8 @@ class AppMenuButton extends PanelMenu.Button {
     }
 
     _isIndicatorAtPoint(x, y) {
-        if (x < 0 || y < 0 || !this._taskIndicator) return false;
+        if (x < 0 || y < 0 || !this._hasEmbeddedIndicator())
+            return false;
         const targets = [];
         if (this._taskIndicator._mediaChip && this._taskIndicator._mediaChip.visible) {
             targets.push(this._taskIndicator._mediaChip);
@@ -881,6 +964,8 @@ class AppMenuButton extends PanelMenu.Button {
     }
 
     clearWindow() {
+        if (this._destroyed)
+            return;
         this._window = null;
         this._profile = null;
         this._dispatcher = null;
@@ -907,6 +992,8 @@ class AppMenuButton extends PanelMenu.Button {
     }
 
     updateForWindow(metaWindow, profile = null, dispatcher = null) {
+        if (this._destroyed)
+            return;
         this._window = metaWindow;
         this._profile = profile;
         this._dispatcher = dispatcher;
@@ -951,15 +1038,20 @@ class AppMenuButton extends PanelMenu.Button {
         this._syncPanelHostVisibility();
         this._ensureIndicatorAtEnd();
 
-        if (this._taskIndicator?.hasLiveIndicator?.() && !this._taskIndicator?._isPointerInZone) {
+        const usesMenuZoneSharing = !this._taskIndicator?._panelViewManaged || Boolean(this._taskIndicator?.isHybridMenuActive?.());
+        if (usesMenuZoneSharing &&
+            this._panelView === 'menu' &&
+            this._taskIndicator?.hasLiveIndicator?.() &&
+            !this._taskIndicator?._isPointerInZone &&
+            (this._taskIndicator?._menuIdleHideEnabled ?? true)) {
             this.setIdleRevealed(false, { animate: false, force: true });
         } else {
-            this.setIdleRevealed(true, { animate: false, force: true });
+            this.setIdleRevealed(this._panelView === 'menu', { animate: false, force: true });
         }
     }
 
     updateTitle(metaWindow) {
-        if (!metaWindow || metaWindow !== this._window) return;
+        if (this._destroyed || !metaWindow || metaWindow !== this._window) return;
         const tracker = Shell.WindowTracker.get_default();
         const app = tracker ? tracker.focus_app : null;
         let appLabel = this._resolveAppLabel(metaWindow, this._profile, app);
@@ -978,7 +1070,7 @@ class AppMenuButton extends PanelMenu.Button {
         }
         this._syncPanelHostVisibility();
 
-        if (!this._taskIndicator?.hasLiveIndicator?.() && !this._idleRevealed) {
+        if (this._panelView === 'menu' && !this._taskIndicator?.hasLiveIndicator?.() && !this._idleRevealed) {
             this.setIdleRevealed(true, { animate: false, force: true });
         }
     }
@@ -1039,7 +1131,7 @@ class AppMenuButton extends PanelMenu.Button {
 
                 const menuItem = new PopupMenu.PopupMenuItem(label);
 
-                if (item.shortcut) {
+                if (item.shortcut && item.shortcut.trim()) {
                     const shortcutLabel = new St.Label({
                         text: item.shortcut,
                         style_class: 'popup-inactive-menu-item',
@@ -2175,25 +2267,78 @@ class GtkMenuButton extends PanelMenu.Button {
 const SystemMetricsIndicator = GObject.registerClass(
 class SystemMetricsIndicator extends PanelMenu.Button {
     _init(globalMenu) {
-        super._init(0.0, 'FUHGlobeSystemMetricsIndicator');
+        super._init(0.0, 'FUHGlobeSystemMetricsIndicator', true);
         this._globalMenu = globalMenu;
+        this._destroyed = false;
         this._panelView = 'menu';
+        this._segments = [];
+        this._segmentSlots = [];
         this.add_style_class_name('fuhgawz-panel-button');
         this.add_style_class_name('fuhgawz-system-metrics-indicator');
 
-        const box = new St.BoxLayout({
+        this._box = new St.BoxLayout({
             style_class: 'panel-status-menu-box fuhgawz-menu-box',
-        });
-        this._label = new St.Label({
-            text: _('System metrics unavailable'),
-            style_class: 'fuhgawz-panel-metrics-label',
             y_align: Clutter.ActorAlign.CENTER,
         });
-        box.add_child(this._label);
-        this.add_child(box);
-        this.accessible_name = this._label.get_text();
-        this.hide();
-        this.visible = false;
+
+        this._pill = new St.BoxLayout({
+            style_class: 'fuhgawz-metrics-pill',
+            reactive: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        for (let i = 0; i < MAX_SELECTED_SENSORS; i++) {
+            let divider = null;
+            if (i > 0) {
+                divider = new St.Widget({
+                    style_class: 'fuhgawz-metrics-divider',
+                    reactive: false,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                divider.hide();
+                divider.visible = false;
+                this._pill.add_child(divider);
+            }
+
+            const segmentBox = new St.BoxLayout({
+                style_class: 'fuhgawz-metrics-segment',
+                reactive: false,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            const labelWidget = new St.Label({
+                text: '',
+                style_class: 'fuhgawz-metrics-label',
+                reactive: false,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            if (labelWidget.clutter_text)
+                labelWidget.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+
+            const valueWidget = new St.Label({
+                text: '',
+                style_class: 'fuhgawz-metrics-value',
+                reactive: false,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+
+            segmentBox.add_child(labelWidget);
+            segmentBox.add_child(valueWidget);
+            segmentBox.hide();
+            segmentBox.visible = false;
+            this._pill.add_child(segmentBox);
+
+            this._segmentSlots.push({
+                box: segmentBox,
+                label: labelWidget,
+                value: valueWidget,
+                divider,
+            });
+        }
+
+        this._box.add_child(this._pill);
+        this.add_child(this._box);
+        this.accessible_name = '';
+        this._syncVisibility();
 
         // This is a passive panel section; prevent the default empty popup.
         if (this._clickGesture && typeof this.remove_action === 'function') {
@@ -2202,25 +2347,93 @@ class SystemMetricsIndicator extends PanelMenu.Button {
             } catch (error) {}
             this._clickGesture = null;
         }
+        this.connect('destroy', () => {
+            this._destroyed = true;
+            this._globalMenu = null;
+        });
         this.connect('scroll-event', (_actor, event) => {
             return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
         });
     }
 
-    setText(text) {
-        this._label.set_text(text);
-        this._label.accessible_name = text;
-        this.accessible_name = text;
+    setReadings(readings) {
+        if (this._destroyed)
+            return;
+        if (this._panelView !== 'metrics') {
+            this._applySegments([]);
+            return;
+        }
+        this._applySegments(buildMetricPillSegments(readings, MAX_SELECTED_SENSORS));
+    }
+
+    _applySegments(segments) {
+        this._segments = segments;
+
+        for (let i = 0; i < this._segmentSlots.length; i++) {
+            const slot = this._segmentSlots[i];
+            const seg = segments[i] || null;
+            const nextLabel = seg ? seg.label : '';
+            const nextValue = seg ? seg.valueText : '';
+
+            if ((slot.label.get_text?.() ?? slot.label.text) !== nextLabel)
+                slot.label.set_text(nextLabel);
+            if ((slot.value.get_text?.() ?? slot.value.text) !== nextValue)
+                slot.value.set_text(nextValue);
+
+            const slotVisible = Boolean(seg);
+            slot.box.visible = slotVisible;
+            if (slotVisible)
+                slot.box.show?.();
+            else
+                slot.box.hide?.();
+
+            if (slot.divider) {
+                slot.divider.visible = slotVisible;
+                if (slotVisible)
+                    slot.divider.show?.();
+                else
+                    slot.divider.hide?.();
+            }
+        }
+
+        const summary = segments.map(s => s.text).join(' · ');
+        this.accessible_name = summary;
+        this._pill.accessible_name = summary;
+        this._syncVisibility();
+    }
+
+    _syncVisibility() {
+        const shouldShow = this._panelView === 'metrics' && this._segments.length > 0;
+        this._pill.visible = shouldShow;
+        if (shouldShow)
+            this._pill.show?.();
+        else
+            this._pill.hide?.();
+
+        if (this.container && this.container !== this) {
+            this.container.visible = shouldShow;
+            if (shouldShow)
+                this.container.show?.();
+            else
+                this.container.hide?.();
+        }
+
+        this.visible = shouldShow;
+        if (shouldShow)
+            this.show?.();
+        else
+            this.hide?.();
     }
 
     setPanelView(view) {
+        if (this._destroyed)
+            return;
         this._panelView = view;
-        const visible = view === 'vitals';
-        this.visible = visible;
-        if (visible)
-            this.show();
-        else
-            this.hide();
+        if (view !== 'metrics') {
+            this._applySegments([]);
+            return;
+        }
+        this._syncVisibility();
     }
 });
 
@@ -2243,6 +2456,7 @@ class PooledMenuButton extends PanelMenu.Button {
         });
         this.add_child(this._labelWidget);
 
+        this._destroyed = false;
         this._mode = null;
         this._itemsBuilt = false;
         this._lastMtime = 0;
@@ -2305,7 +2519,25 @@ class PooledMenuButton extends PanelMenu.Button {
             return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
         });
 
+        this.connect('destroy', () => {
+            this._destroyed = true;
+            this._globalMenu = null;
+            this._metaWindow = null;
+            this._dispatcher = null;
+            this._profile = null;
+            this._proxy = null;
+            this._menuModel = null;
+            this._actionDispatcher = null;
+            this._rawItems = null;
+            this._children = null;
+            this._actionItems = null;
+        });
+
         this.hide();
+        if (this.container && this.container !== this) {
+            this.container.visible = false;
+            this.container.hide?.();
+        }
     }
 
     vfunc_event(event) {
@@ -2317,6 +2549,8 @@ class PooledMenuButton extends PanelMenu.Button {
     }
 
     _applyIdleVisibility() {
+        if (this._destroyed)
+            return;
         const visibleLabel = String(this._labelWidget?.get_text?.() ?? '').trim();
         if (!visibleLabel) {
             this.reset();
@@ -2326,20 +2560,39 @@ class PooledMenuButton extends PanelMenu.Button {
             this.opacity = 0;
             this.visible = false;
             this.hide();
+            if (this.container && this.container !== this) {
+                this.container.visible = false;
+                this.container.hide?.();
+            }
             return;
         }
         if (this._globalMenu?._appMenuButton && typeof this._globalMenu._appMenuButton.isIdleRevealed === 'function') {
-            const revealed = this._globalMenu._appMenuButton.isIdleRevealed();
+            const strictIsolatedMenu = Boolean(
+                this._globalMenu._taskIndicator?._panelViewManaged &&
+                !this._globalMenu._taskIndicator?.isHybridMenuActive?.()
+            );
+            const revealed = strictIsolatedMenu
+                ? true
+                : this._globalMenu._appMenuButton.isIdleRevealed();
             this.opacity = revealed ? 255 : 0;
             this.show();
             this.visible = true;
+            if (this.container && this.container !== this) {
+                this.container.visible = true;
+                this.container.show?.();
+            }
         } else {
             this.show();
             this.visible = true;
+            if (this.container && this.container !== this) {
+                this.container.visible = true;
+                this.container.show?.();
+            }
         }
     }
 
     setDeclarative(label, items, metaWindow, dispatcher, useHoverSubmenus = true, profile = null) {
+        if (this._destroyed) return;
         this._mode = 'declarative';
         this.accessible_name = label;
         this._labelWidget.set_text(_cleanLabel(label));
@@ -2357,6 +2610,7 @@ class PooledMenuButton extends PanelMenu.Button {
     }
 
     setGtkMenu(label, menuModel, actionDispatcher, useHoverSubmenus = true) {
+        if (this._destroyed) return;
         this._mode = 'gtk';
         this.accessible_name = label;
         this._labelWidget.set_text(_cleanLabel(label));
@@ -2371,6 +2625,7 @@ class PooledMenuButton extends PanelMenu.Button {
     }
 
     setActionsMenu(label, actionItems, busName, appObjectPath, winObjectPath, metaWindow = null, dispatcher = null) {
+        if (this._destroyed) return;
         this._mode = 'actions';
         this.accessible_name = label;
         this._labelWidget.set_text(_cleanLabel(label));
@@ -2388,6 +2643,7 @@ class PooledMenuButton extends PanelMenu.Button {
     }
 
     setDBusMenu(label, children, proxy, useHoverSubmenus = true) {
+        if (this._destroyed) return;
         this._mode = 'dbus';
         this.accessible_name = label;
         this._labelWidget.set_text(_cleanLabel(label));
@@ -2402,6 +2658,8 @@ class PooledMenuButton extends PanelMenu.Button {
     }
 
     reset() {
+        if (this._destroyed)
+            return;
         this._mode = null;
         this._itemsBuilt = false;
         this._rawItems = null;
@@ -2413,6 +2671,7 @@ class PooledMenuButton extends PanelMenu.Button {
         this._metaWindow = null;
         this._dispatcher = null;
         this._profile = null;
+        this._lastMtime = 0;
         this.accessible_name = '';
         if (this._labelWidget) {
             this._labelWidget.set_text('');
@@ -2420,7 +2679,12 @@ class PooledMenuButton extends PanelMenu.Button {
         if (this.menu) {
             this.menu.removeAll();
         }
+        this.visible = false;
         this.hide();
+        if (this.container && this.container !== this) {
+            this.container.visible = false;
+            this.container.hide?.();
+        }
     }
 
     _ensureItemsBuilt() {
@@ -2432,7 +2696,7 @@ class PooledMenuButton extends PanelMenu.Button {
         }
 
         if (this._mode === 'declarative' && Array.isArray(this._rawItems)) {
-            this._buildItems(this._rawItems, this.menu);
+            this._buildCurrentItems();
         } else if (this._mode === 'gtk' && this._menuModel) {
             this._buildSubmenu(this.menu, this._menuModel, this._actionDispatcher);
         } else if (this._mode === 'actions' && Array.isArray(this._actionItems)) {
@@ -2520,13 +2784,15 @@ class FUHGlobeGlobalMenu {
         this._extensionPath = extensionPath;
         this._extension = extension;
 
+        this._destroyed = false;
         this._panelView = 'menu';
-        this._lastPanelScrollAt = 0;
-        this._cpuSampleTimerId = 0;
-        this._cpuTotalTicks = null;
-        this._cpuIdleTicks = null;
+        this._lastPanelScrollAt = -Infinity;
+        this._smoothScrollDy = 0;
+        this._lastSmoothScrollAt = -Infinity;
         this._panelScrollSettingsId = 0;
         this._systemMetricsIndicator = null;
+        this._metricsProvider = new SystemMetricsProvider();
+        this._metricsSensorsSettingsId = 0;
 
         // Monotonically increasing counter for unique status area names
         this._nextId = 0;
@@ -2561,6 +2827,7 @@ class FUHGlobeGlobalMenu {
         this._taskManager = new TaskManager(this._settings, {
             probeScriptPath: GLib.build_filenamev([this._extensionPath, 'bin', 'gm-fileops-probe']),
         });
+        this._terminalTaskSource = new TerminalTaskSource(this._taskManager);
         this._mediaManager = new MediaManager(this._settings);
         // Capture before hit testing so wheel cycling works on the empty panel
         // surface even when the optional System Menu logo is disabled.
@@ -2577,12 +2844,38 @@ class FUHGlobeGlobalMenu {
                 const enabled = this._settings.get_boolean('enable-panel-scroll');
                 if (this._appMenuButton) {
                     this._appMenuButton.tooltip_text = enabled
-                        ? _('Scroll to switch between the application menu, live activity, and system metrics')
+                        ? _('Scroll to switch between global menu, media, live tasks, and system metrics')
                         : _('Panel view scrolling is disabled in preferences');
                 }
                 if (!enabled && this._panelView !== 'menu')
                     this.setPanelView('menu');
             });
+            this._metricsSensorsSettingsId = this._settings.connect('changed::system-metric-sensors', () => {
+                if (this._panelView === 'metrics')
+                    this._startMetricsProvider();
+            });
+            this._panelModeBehaviorSettingsId = 0;
+            this._taskIndicatorEnableSettingsId = 0;
+            try {
+                const schema = this._settings.settings_schema;
+                if (!schema || typeof schema.has_key !== 'function' || schema.has_key('panel-mode-behavior')) {
+                    this._panelModeBehaviorSettingsId = this._settings.connect('changed::panel-mode-behavior', () => {
+                        if (this._destroyed)
+                            return;
+                        const behavior = this._getPanelModeBehavior();
+                        this._taskIndicator?.setPanelModeBehavior?.(behavior);
+                        this._appMenuButton?.setPanelView?.(this._panelView);
+                        this._terminalTaskSource?.setActive?.(this._shouldTrackTerminalTasks());
+                    });
+                }
+            } catch (e) {}
+            try {
+                this._taskIndicatorEnableSettingsId = this._settings.connect('changed::enable-task-indicator', () => {
+                    if (this._destroyed)
+                        return;
+                    this._terminalTaskSource?.setActive?.(this._shouldTrackTerminalTasks());
+                });
+            } catch (e) {}
         }
 
         // Start the registrar service
@@ -2640,24 +2933,25 @@ class FUHGlobeGlobalMenu {
         this._activeSlotIndex = 0;
         this._overflowButtons = [];
 
-        // Live task indicator initialized according to configured placement (after button pool)
-        const placement = this._settings?.get_string('task-indicator-placement') || 'unified';
+        // Live activity indicator supports both Strict Isolation and Hybrid Unified behaviors.
         this._taskIndicator = new TaskIndicatorButton(this._settings, this._taskManager, {
             mediaManager: this._mediaManager,
         });
         this._taskIndicator._globalMenu = this;
-        this._taskIndicator.connect?.('scroll-event', (_actor, event) => {
-            return this.handlePanelScroll(event);
-        });
+        if (typeof this._taskIndicator.connect === 'function') {
+            try {
+                this._taskIndicator.connect('scroll-event', (_actor, event) => {
+                    return this.handlePanelScroll(event);
+                });
+            } catch (e) {}
+        }
         if (this._appMenuButton) {
             this._appMenuButton._taskIndicator = this._taskIndicator;
         }
+        this._taskIndicator.setPanelView?.('menu');
         this._taskIndicator.bindToAppMenu(this._appMenuButton);
         this._appMenuButton.setPanelView('menu');
-        this._taskIndicator.setPanelView?.('menu');
-        if (placement !== 'unified') {
-            this._taskIndicator.setPlacement(placement);
-        }
+        this._terminalTaskSource?.setActive?.(this._shouldTrackTerminalTasks());
 
         this._systemMetricsIndicator = new SystemMetricsIndicator(this);
         const leftChildren = Main.panel?._leftBox?.get_children?.() ?? [];
@@ -2675,32 +2969,71 @@ class FUHGlobeGlobalMenu {
     }
 
     handlePanelScroll(event) {
+        if (this._destroyed) {
+            this._smoothScrollDy = 0;
+            return Clutter.EVENT_PROPAGATE;
+        }
         let eventType;
         try { eventType = event?.type?.() ?? event?.type; } catch (e) {}
         if (eventType !== Clutter.EventType.SCROLL)
             return Clutter.EVENT_PROPAGATE;
-        if (!this._settings?.get_boolean('enable-panel-scroll'))
+        if (!this._settings?.get_boolean('enable-panel-scroll')) {
+            this._smoothScrollDy = 0;
             return Clutter.EVENT_PROPAGATE;
+        }
         if (!this._isPanelScrollZone(event))
             return Clutter.EVENT_PROPAGATE;
-        if (this._taskIndicator?.isCardOpen?.())
+        if (this._taskIndicator?.isCardOpen?.()) {
+            this._smoothScrollDy = 0;
             return Clutter.EVENT_PROPAGATE;
-
-        let direction;
-        try { direction = event?.get_scroll_direction?.(); } catch (e) {}
-        if (direction !== Clutter.ScrollDirection.UP && direction !== Clutter.ScrollDirection.DOWN)
-            return Clutter.EVENT_PROPAGATE;
+        }
 
         const now = GLib.get_monotonic_time();
-        if (now - this._lastPanelScrollAt < 120_000)
+        const withinDebounce = Number.isFinite(this._lastPanelScrollAt) &&
+            (now - this._lastPanelScrollAt) < 120_000;
+        let step = 0;
+        let direction;
+        try { direction = event?.get_scroll_direction?.(); } catch (e) {}
+        if (direction === Clutter.ScrollDirection.UP) {
+            step = -1;
+            this._smoothScrollDy = 0;
+        } else if (direction === Clutter.ScrollDirection.DOWN) {
+            step = 1;
+            this._smoothScrollDy = 0;
+        } else if (Clutter.ScrollDirection?.SMOOTH !== undefined && direction === Clutter.ScrollDirection.SMOOTH) {
+            let dx = 0;
+            let dy = 0;
+            try { [dx, dy] = event?.get_scroll_delta?.() ?? [0, 0]; } catch (e) {}
+            const absDx = Number.isFinite(dx) ? Math.abs(dx) : 0;
+            if (!Number.isFinite(dy) || dy === 0 || Math.abs(dy) <= absDx) {
+                this._smoothScrollDy = 0;
+                return Clutter.EVENT_PROPAGATE;
+            }
+            if (withinDebounce) {
+                this._smoothScrollDy = 0;
+                return Clutter.EVENT_STOP;
+            }
+            if (!Number.isFinite(this._lastSmoothScrollAt) ||
+                (now - this._lastSmoothScrollAt) > 400_000 ||
+                (this._smoothScrollDy !== 0 && Math.sign(this._smoothScrollDy) !== Math.sign(dy))) {
+                this._smoothScrollDy = 0;
+            }
+            this._lastSmoothScrollAt = now;
+            this._smoothScrollDy += dy;
+            if (Math.abs(this._smoothScrollDy) < 1.0)
+                return Clutter.EVENT_STOP;
+            step = this._smoothScrollDy > 0 ? 1 : -1;
+            this._smoothScrollDy = 0;
+        } else {
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        if (withinDebounce)
             return Clutter.EVENT_STOP;
         this._lastPanelScrollAt = now;
 
-        const views = ['menu', 'activity', 'vitals'];
-        const current = Math.max(0, views.indexOf(this._panelView));
-        const step = direction === Clutter.ScrollDirection.DOWN ? 1 : -1;
-        const next = (current + step + views.length) % views.length;
-        this.setPanelView(views[next]);
+        const nextMode = nextPanelMode(this._panelView, step);
+        this.setPanelView(nextMode);
         return Clutter.EVENT_STOP;
     }
 
@@ -2714,41 +3047,93 @@ class FUHGlobeGlobalMenu {
         return isPanelMenuScrollEvent(Main.panel, event, pointerCoordinates);
     }
 
+    _getPanelModeBehavior() {
+        try {
+            const schema = this._settings?.settings_schema;
+            if (!schema || typeof schema.has_key !== 'function' || schema.has_key('panel-mode-behavior')) {
+                const val = this._settings?.get_string?.('panel-mode-behavior');
+                if (val === 'strict' || val === 'hybrid')
+                    return val;
+            }
+        } catch (e) {}
+        return 'strict';
+    }
+
+    _shouldTrackTerminalTasks() {
+        if (this._destroyed)
+            return false;
+        const tasksEnabled = this._settings?.get_boolean?.('enable-task-indicator') ?? true;
+        if (!tasksEnabled)
+            return false;
+        if (this._panelView === 'tasks')
+            return true;
+        return this._panelView === 'menu' && this._getPanelModeBehavior() === 'hybrid';
+    }
+
     setPanelView(view) {
-        if (!['menu', 'activity', 'vitals'].includes(view) || this._panelView === view)
+        if (this._destroyed || !PANEL_MODES.includes(view) || this._panelView === view)
             return;
         this._closeMenuPopups();
         this._panelView = view;
-        this._appMenuButton?.setPanelView(view);
-        if (view === 'vitals') {
+        if (view === 'menu') {
+            this._systemMetricsIndicator?.setPanelView(view);
+            this._taskIndicator?.setPanelView?.(view);
+            this._appMenuButton?.setPanelView(view);
+        } else if (view === 'metrics') {
+            this._appMenuButton?.setPanelView(view);
             this._taskIndicator?.setPanelView?.(view);
             this._systemMetricsIndicator?.setPanelView(view);
         } else {
+            this._appMenuButton?.setPanelView(view);
             this._systemMetricsIndicator?.setPanelView(view);
             this._taskIndicator?.setPanelView?.(view);
         }
+        this._terminalTaskSource?.setActive?.(this._shouldTrackTerminalTasks());
 
-        if (view === 'vitals') {
-            this._systemMetricsIndicator?.setText(_('CPU —'));
-            this._refreshSystemMetrics();
-            if (!this._cpuSampleTimerId) {
-                this._cpuSampleTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1200, () => {
-                    if (this._panelView !== 'vitals') {
-                        this._cpuSampleTimerId = 0;
-                        return GLib.SOURCE_REMOVE;
-                    }
-                    this._refreshSystemMetrics();
-                    return GLib.SOURCE_CONTINUE;
-                });
-            }
-        } else if (this._cpuSampleTimerId) {
-            GLib.source_remove(this._cpuSampleTimerId);
-            this._cpuSampleTimerId = 0;
+        if (view === 'metrics') {
+            this._startMetricsProvider();
+        } else {
+            this._metricsProvider?.stop?.();
         }
+    }
+
+    _getConfiguredMetricSensors() {
+        try {
+            const schema = this._settings?.settings_schema;
+            if (schema && typeof schema.has_key === 'function' && !schema.has_key('system-metric-sensors'))
+                return Array.from(DEFAULT_METRIC_SENSOR_IDS);
+            const sensors = this._settings?.get_strv?.('system-metric-sensors');
+            return normalizeSelectedSensorIds(sensors);
+        } catch (e) {}
+        return Array.from(DEFAULT_METRIC_SENSOR_IDS);
+    }
+
+    _startMetricsProvider() {
+        if (this._destroyed || !this._metricsProvider || !this._systemMetricsIndicator)
+            return;
+        const selected = this._getConfiguredMetricSensors();
+        let callbackCount = 0;
+        let receivedReading = false;
+        let loggedUnavailable = false;
+
+        this._metricsProvider.start(selected, readings => {
+            if (this._destroyed || this._panelView !== 'metrics' || !this._systemMetricsIndicator)
+                return;
+            callbackCount++;
+            this._systemMetricsIndicator.setReadings(readings);
+            if (Array.isArray(readings) && readings.length > 0) {
+                receivedReading = true;
+                loggedUnavailable = false;
+            } else if ((receivedReading || callbackCount > 1) && !loggedUnavailable) {
+                loggedUnavailable = true;
+                console.warn('FUHGlobe: System metrics unavailable: no readable sensors');
+            }
+        });
     }
 
     _closeMenuPopups() {
         const buttons = [
+            this._systemMenu,
             this._appMenuButton,
             ...(this._buttonPool || []),
             ...(this._overflowButtons || []),
@@ -2764,95 +3149,9 @@ class FUHGlobeGlobalMenu {
         }
     }
 
-    _refreshSystemMetrics() {
-        if (this._panelView !== 'vitals' || !this._systemMetricsIndicator)
-            return;
-        const vitalsText = this._readVitalsMetrics();
-        if (vitalsText) {
-            this._systemMetricsIndicator.setText(vitalsText);
-            return;
-        }
-        this._sampleCpuFallback();
-    }
-
-    _readVitalsMetrics() {
-        try {
-            // Vitals currently exposes its live, already-formatted panel values
-            // through its status-area button. Mirror the selected panel sensors
-            // so this view uses the user's Vitals configuration and polling.
-            const vitals = Main.panel?.statusArea?.vitalsMenu;
-            if (!vitals?._settings || !vitals?._hotLabels || !vitals?._sensorMenuItems)
-                return null;
-
-            const selected = vitals._settings.get_strv('hot-sensors');
-            const labels = {
-                processor: _('CPU'),
-                gpu: _('GPU'),
-                temperature: _('Temp'),
-                fan: _('Fan'),
-                memory: _('Memory'),
-                system: _('System'),
-                network: _('Network'),
-                storage: _('Disk'),
-                battery: _('Battery'),
-                voltage: _('Voltage'),
-            };
-            const metrics = [];
-            for (const key of selected) {
-                const panelLabel = vitals._hotLabels[key];
-                const row = vitals._sensorMenuItems[key];
-                const value = panelLabel?.get_text?.() ?? row?.value;
-                if (!value || value === '…' || value === '...')
-                    continue;
-
-                const parts = key.replace(/^_+|_+$/g, '').split('_');
-                const group = (parts[0] || '').replace(/#\d+$/, '');
-                const groupLabel = labels[group] || '';
-                const sensorLabel = String(row?.label || parts.slice(1).join(' ') || groupLabel).trim();
-                let heading = sensorLabel;
-                if (groupLabel && /^usage$/i.test(sensorLabel) && ['processor', 'gpu'].includes(group)) {
-                    heading = groupLabel;
-                } else if (groupLabel && !sensorLabel.toLowerCase().startsWith(groupLabel.toLowerCase())) {
-                    heading = `${groupLabel} ${sensorLabel}`;
-                }
-                metrics.push(`${heading} ${value}`.trim());
-                if (metrics.length >= 3)
-                    break;
-            }
-            return metrics.length > 0 ? metrics.join(' · ') : null;
-        } catch (error) {
-            return null;
-        }
-    }
-
-    _sampleCpuFallback() {
-        try {
-            const [ok, bytes] = GLib.file_get_contents('/proc/stat');
-            if (!ok)
-                throw new Error('Unable to read /proc/stat');
-            const line = new TextDecoder().decode(bytes).split('\n', 1)[0] || '';
-            const fields = line.trim().split(/\s+/).slice(1, 9).map(value => Number.parseInt(value, 10) || 0);
-            if (fields.length < 5)
-                throw new Error('Invalid /proc/stat CPU line');
-            const total = fields.reduce((sum, value) => sum + value, 0);
-            const idle = fields[3] + fields[4];
-            if (this._cpuTotalTicks !== null) {
-                const totalDelta = total - this._cpuTotalTicks;
-                const idleDelta = idle - this._cpuIdleTicks;
-                if (totalDelta > 0) {
-                    const percent = Math.max(0, Math.min(100, Math.round((1 - idleDelta / totalDelta) * 100)));
-                    const text = `${_('CPU')} ${percent}%`;
-                    this._systemMetricsIndicator?.setText(text);
-                }
-            }
-            this._cpuTotalTicks = total;
-            this._cpuIdleTicks = idle;
-        } catch (error) {
-            this._systemMetricsIndicator?.setText(_('CPU unavailable'));
-        }
-    }
-
     _acquireSlot() {
+        if (this._destroyed || !this._buttonPool || !this._overflowButtons)
+            return null;
         let slot;
         if (this._activeSlotIndex < this._buttonPool.length) {
             slot = this._buttonPool[this._activeSlotIndex++];
@@ -2870,15 +3169,29 @@ class FUHGlobeGlobalMenu {
             slot = overflowSlot;
         }
         if (this._appMenuButton && typeof this._appMenuButton.isIdleRevealed === 'function') {
-            const revealed = this._appMenuButton.isIdleRevealed();
+            const strictIsolatedMenu = Boolean(
+                this._taskIndicator?._panelViewManaged &&
+                !this._taskIndicator?.isHybridMenuActive?.()
+            );
+            const revealed = strictIsolatedMenu
+                ? true
+                : this._appMenuButton.isIdleRevealed();
             if (this._appMenuButton._panelView !== 'menu') {
                 slot.opacity = 0;
                 slot.visible = false;
                 slot.hide?.();
+                if (slot.container && slot.container !== slot) {
+                    slot.container.visible = false;
+                    slot.container.hide?.();
+                }
             } else {
                 slot.opacity = revealed ? 255 : 0;
                 slot.visible = true;
                 slot.show?.();
+                if (slot.container && slot.container !== slot) {
+                    slot.container.visible = true;
+                    slot.container.show?.();
+                }
             }
         }
         return slot;
@@ -2957,6 +3270,8 @@ class FUHGlobeGlobalMenu {
 
     // Debounce rapid focus changes (e.g. alt-tab, overview)
     _scheduleUpdate() {
+        if (this._destroyed)
+            return;
         if (this._updatePendingId) {
             GLib.source_remove(this._updatePendingId);
             this._updatePendingId = 0;
@@ -3027,6 +3342,8 @@ class FUHGlobeGlobalMenu {
     // ── Core update logic: implements Singularity OS fallback chain ──────
 
     _updateMenu() {
+        if (this._destroyed)
+            return;
         this._updateCycleId = (this._updateCycleId || 0) + 1;
         const currentCycle = this._updateCycleId;
 
@@ -3053,11 +3370,14 @@ class FUHGlobeGlobalMenu {
         if (!win || this._isDesktopOverlayWindow(win)) {
             this._log(win ? `Skipping desktop overlay window "${win.get_title()}"` : 'No focused window — hiding global menu');
             this._untrackCurrentWindow();
+            this._terminalTaskSource?.setFocusedWindow?.(null);
             this._appMenuButton?.clearWindow?.();
             this._resetSlots();
             this._disconnectSources();
             return;
         }
+
+        this._terminalTaskSource?.setFocusedWindow?.(win);
 
         // 2. If same window is still focused, only update title if changed and return
         if (win === this._currentWindow) {
@@ -3192,6 +3512,7 @@ class FUHGlobeGlobalMenu {
         if (this._atspiScanner && !this._atspiScanner.isBlacklisted(win)) {
             this._log(`Attempting restricted AT-SPI query for "${win.get_title()}"`);
             this._atspiScanner.getMenuBar(win).then(atspiBar => {
+                if (this._destroyed || this._updateCycleId !== currentCycle) return;
                 if (atspiBar && this._activeSlotIndex === 0) {
                     this._log('Found legacy AT-SPI menu bar');
                 }
@@ -3206,7 +3527,7 @@ class FUHGlobeGlobalMenu {
     // ── Load Declarative Menu Profile ──────────────────────────────────────────
 
     _loadDeclarativeProfile(profile, win) {
-        if (!profile || !Array.isArray(profile.menus)) return false;
+        if (this._destroyed || !profile || !Array.isArray(profile.menus)) return false;
 
         // Pre-warm bookmarks cache asynchronously in background for browser profiles
         if (profile.id) {
@@ -3225,6 +3546,7 @@ class FUHGlobeGlobalMenu {
                 continue;
             }
             const slot = this._acquireSlot();
+            if (!slot) break;
             slot.setDeclarative(
                 menuDef.label,
                 menuDef.items,
@@ -3267,6 +3589,7 @@ class FUHGlobeGlobalMenu {
     // ── GTK Menu Model loading ───────────────────────────────────────────
 
     _loadGtkMenu(busName, menuPath, win, existingModel = null) {
+        if (this._destroyed) return;
         try {
             this._gtkMenuModel = existingModel || Gio.DBusMenuModel.get(
                 Gio.DBus.session, busName, menuPath
@@ -3299,6 +3622,7 @@ class FUHGlobeGlobalMenu {
             this._gtkMenuModelChangedId = this._gtkMenuModel.connect(
                 'items-changed',
                 () => {
+                    if (this._destroyed) return;
                     console.log('FUHGlobe: GTK menu model items-changed, reloading');
                     this._reloadGtkMenu(win);
                 }
@@ -3311,7 +3635,7 @@ class FUHGlobeGlobalMenu {
     }
 
     _reloadGtkMenu(win = null) {
-        if (!this._gtkMenuModel) return;
+        if (this._destroyed || !this._gtkMenuModel) return;
 
         const nItems = this._gtkMenuModel.get_n_items();
         console.log(`FUHGlobe: GTK menu model has ${nItems} top-level items`);
@@ -3333,6 +3657,7 @@ class FUHGlobeGlobalMenu {
             if (label && submenu) {
                 const useHover = !this._settings || this._settings.get_boolean('enable-hover-submenus');
                 const slot = this._acquireSlot();
+                if (!slot) break;
                 slot.setGtkMenu(label, submenu, actionDispatcher, useHover);
                 addedCount++;
             }
@@ -3358,6 +3683,7 @@ class FUHGlobeGlobalMenu {
     // Dispatches app and window DescribeAll in parallel and caches discovered paths.
 
     _loadGtkActions(busName, appObjectPath, win, profile = null, cycleId = 0) {
+        if (this._destroyed) return;
         let winObjectPath = _getWindowGtkWindowObjectPath(win);
 
         if (!winObjectPath && this._discoveredWinPaths && this._discoveredWinPaths.has(appObjectPath)) {
@@ -3367,11 +3693,13 @@ class FUHGlobeGlobalMenu {
         console.log(`FUHGlobe: Loading GTK Actions from bus=${busName} app=${appObjectPath} win=${winObjectPath}`);
 
         const fetchParallel = (targetWinPath, preloadedWinActions = null) => {
+            if (this._destroyed) return;
             let appActions = null;
             let winActions = preloadedWinActions;
             let finished = false;
 
             const checkDone = () => {
+                if (this._destroyed) return;
                 if (appActions !== null && winActions !== null && !finished) {
                     finished = true;
                     if (cycleId && this._updateCycleId !== cycleId) {
@@ -3404,6 +3732,7 @@ class FUHGlobeGlobalMenu {
                 1000,
                 null,
                 (_conn, appResult) => {
+                    if (this._destroyed) return;
                     try {
                         const result = Gio.DBus.session.call_finish(appResult);
                         appActions = result.deepUnpack()[0] || {};
@@ -3428,6 +3757,7 @@ class FUHGlobeGlobalMenu {
                     1000,
                     null,
                     (_conn2, winResult) => {
+                        if (this._destroyed) return;
                         try {
                             const result2 = Gio.DBus.session.call_finish(winResult);
                             winActions = result2.deepUnpack()[0] || {};
@@ -3450,6 +3780,7 @@ class FUHGlobeGlobalMenu {
             fetchParallel(winObjectPath);
         } else {
             this._discoverWindowPath(busName, appObjectPath, (discoveredWinPath, discoveredActions) => {
+                if (this._destroyed) return;
                 if (cycleId && this._updateCycleId !== cycleId) return;
                 if (global.display && typeof global.display.get_focus_window === 'function') {
                     if (global.display.get_focus_window() !== win) return;
@@ -3467,10 +3798,12 @@ class FUHGlobeGlobalMenu {
 
     // Discover window child nodes under /app/path/window/
     _discoverWindowPath(busName, appObjectPath, callback) {
+        if (this._destroyed) return;
         const windowBasePath = appObjectPath + '/window';
 
         // Check /window/1 directly first (GTK window IDs start at 1)
         this._tryWindowPath(busName, `${windowBasePath}/1`, (win1Path, win1Actions) => {
+            if (this._destroyed) return;
             if (win1Path) {
                 callback(win1Path, win1Actions);
                 return;
@@ -3488,6 +3821,7 @@ class FUHGlobeGlobalMenu {
                 1000,
                 null,
                 (_conn, result) => {
+                    if (this._destroyed) return;
                     try {
                         const xmlStr = Gio.DBus.session.call_finish(result).deepUnpack()[0];
                         const nodeMatches = xmlStr.match(/node\s+name="(\d+)"/g);
@@ -3510,6 +3844,7 @@ class FUHGlobeGlobalMenu {
 
     // Probe a specific window path to check if it exports actions
     _tryWindowPath(busName, windowPath, callback) {
+        if (this._destroyed) return;
         Gio.DBus.session.call(
             busName,
             windowPath,
@@ -3521,6 +3856,7 @@ class FUHGlobeGlobalMenu {
             1000,
             null,
             (_conn, result) => {
+                if (this._destroyed) return;
                 try {
                     const res = Gio.DBus.session.call_finish(result);
                     const actions = res.deepUnpack()[0] || {};
@@ -3535,6 +3871,7 @@ class FUHGlobeGlobalMenu {
     }
 
     _buildActionsMenu(appActions, winActions, busName, appObjectPath, winObjectPath, win = null, profile = null, cycleId = 0) {
+        if (this._destroyed) return;
         if (cycleId && this._updateCycleId !== cycleId) {
             console.log(`FUHGlobe: Aborting _buildActionsMenu for superseded cycle ${cycleId}`);
             return;
@@ -3649,6 +3986,7 @@ class FUHGlobeGlobalMenu {
             if (!items || items.length === 0) continue;
 
             const slot = this._acquireSlot();
+            if (!slot) break;
             slot.setActionsMenu(
                 groupName, items, busName, appObjectPath, winObjectPath, win, this._virtualKeyboard
             );
@@ -3718,12 +4056,14 @@ class FUHGlobeGlobalMenu {
     // ── DBusMenu loading ─────────────────────────────────────────────────
 
     _loadDBusMenu(service, path) {
+        if (this._destroyed) return;
         try {
             this._activeProxy = new DBusMenuProxy(Gio.DBus.session, service, path);
 
             this._layoutUpdatedId = this._activeProxy.connectSignal(
                 'LayoutUpdated',
                 (_proxy, _sender, _params) => {
+                    if (this._destroyed) return;
                     console.log('FUHGlobe: DBusMenu LayoutUpdated signal received');
                     this._reloadDBusMenu();
                 }
@@ -3736,9 +4076,13 @@ class FUHGlobeGlobalMenu {
     }
 
     _reloadDBusMenu() {
-        if (!this._activeProxy) return;
+        if (this._destroyed || !this._activeProxy) return;
 
-        this._activeProxy.GetLayoutRemote(0, -1, [], (result, error) => {
+        const cycleId = this._updateCycleId;
+        const proxy = this._activeProxy;
+        proxy.GetLayoutRemote(0, -1, [], (result, error) => {
+            if (this._destroyed || this._updateCycleId !== cycleId || this._activeProxy !== proxy)
+                return;
             if (error || !result) {
                 console.error(`FUHGlobe: GetLayout error: ${error}`);
                 return;
@@ -3764,6 +4108,7 @@ class FUHGlobeGlobalMenu {
                 if (label && topItem.children && topItem.children.length > 0) {
                     const useHover = !this._settings || this._settings.get_boolean('enable-hover-submenus');
                     const slot = this._acquireSlot();
+                    if (!slot) break;
                     slot.setDBusMenu(label, topItem.children, this._activeProxy, useHover);
                     addedCount++;
                 }
@@ -3843,15 +4188,23 @@ class FUHGlobeGlobalMenu {
     // ── Teardown ─────────────────────────────────────────────────────────
 
     destroy() {
+        if (this._destroyed)
+            return;
+        this._destroyed = true;
+        this._updateCycleId = (this._updateCycleId || 0) + 1;
         this._panelScrollCleanup?.();
         this._panelScrollCleanup = null;
-        if (this._cpuSampleTimerId) {
-            GLib.source_remove(this._cpuSampleTimerId);
-            this._cpuSampleTimerId = 0;
-        }
         if (this._settings && this._panelScrollSettingsId) {
             this._settings.disconnect(this._panelScrollSettingsId);
             this._panelScrollSettingsId = 0;
+        }
+        if (this._settings && this._panelModeBehaviorSettingsId) {
+            try { this._settings.disconnect(this._panelModeBehaviorSettingsId); } catch (e) {}
+            this._panelModeBehaviorSettingsId = 0;
+        }
+        if (this._settings && this._taskIndicatorEnableSettingsId) {
+            try { this._settings.disconnect(this._taskIndicatorEnableSettingsId); } catch (e) {}
+            this._taskIndicatorEnableSettingsId = 0;
         }
 
         if (this._updatePendingId) {
@@ -3874,6 +4227,14 @@ class FUHGlobeGlobalMenu {
             try { delete Main.panel.statusArea['fuhgawz-task-indicator']; } catch (e) {}
         }
 
+        if (this._metricsProvider) {
+            try { this._metricsProvider.destroy(); } catch (e) {}
+            this._metricsProvider = null;
+        }
+        if (this._settings && this._metricsSensorsSettingsId) {
+            try { this._settings.disconnect(this._metricsSensorsSettingsId); } catch (e) {}
+            this._metricsSensorsSettingsId = 0;
+        }
         if (this._systemMetricsIndicator) {
             if (Main?.panel?.statusArea?.['fuhgawz-system-metrics'] === this._systemMetricsIndicator) {
                 try { delete Main.panel.statusArea['fuhgawz-system-metrics']; } catch (e) {}
@@ -3946,10 +4307,21 @@ class FUHGlobeGlobalMenu {
             this._atspiScanner = null;
         }
 
+        if (this._terminalTaskSource) {
+            try { this._terminalTaskSource.destroy(); } catch (e) {}
+            this._terminalTaskSource = null;
+        }
         if (this._taskManager) {
             try { this._taskManager.destroy(); } catch (e) {}
             this._taskManager = null;
         }
+
+        if (this._discoveredWinPaths) {
+            this._discoveredWinPaths.clear?.();
+            this._discoveredWinPaths = null;
+        }
+        this._settings = null;
+        this._extension = null;
 
         console.log('FUHGlobe: FUHGlobeGlobalMenu destroyed');
     }

@@ -13,11 +13,6 @@
     margin-left: 2px;
 }
 
-.fuhgawz-panel-metrics-label {
-    font-variant: tabular-nums;
-    max-width: 34em;
-}
-
 .fuhgawz-menu-box {
     spacing: 6px;
 }
@@ -839,4 +834,108 @@
   font-family: monospace;
   font-weight: normal;
   color: st-mix(-st-fg-color, transparent, 85%);
+}
+
+/* ── System Metrics Capsule Pill ───────────────────────────────────────── */
+.fuhgawz-system-metrics-indicator {
+  background-color: transparent;
+  border-width: 0;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 0 2px;
+  -natural-hpadding: 0px;
+  -minimum-hpadding: 0px;
+}
+
+.fuhgawz-system-metrics-indicator:hover,
+.fuhgawz-system-metrics-indicator:active,
+.fuhgawz-system-metrics-indicator:focus {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.fuhgawz-metrics-pill {
+  height: 24px;
+  padding: 0 10px;
+  spacing: 8px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.13);
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.22);
+  border-color: st-mix(-st-accent-color, rgba(255, 255, 255, 0.24), 22%);
+  color: #ffffff;
+}
+
+.fuhgawz-system-metrics-indicator:hover .fuhgawz-metrics-pill {
+  background-color: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.36);
+  border-color: st-mix(-st-accent-color, transparent, 48%);
+}
+
+.fuhgawz-metrics-segment {
+  spacing: 5px;
+}
+
+.fuhgawz-metrics-label {
+  font-size: 0.8em;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+  max-width: 8em;
+}
+
+.fuhgawz-metrics-value {
+  font-size: 0.85em;
+  font-weight: 600;
+  font-variant: tabular-nums;
+  font-feature-settings: "tnum";
+  color: #ffffff;
+}
+
+.fuhgawz-metrics-divider {
+  width: 1px;
+  height: 12px;
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+/* ── Empty-State Mode Pill (MPRIS / Tasks Mode Feedback) ───────────────── */
+.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty,
+.panel-button.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty {
+  background-color: transparent;
+  border-width: 0;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 0 2px;
+  color: #ffffff;
+}
+
+.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:hover,
+.panel-button.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:hover {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.fuhgawz-mode-empty-pill {
+  height: 24px;
+  padding: 0 10px;
+  spacing: 6px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.10);
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.20);
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.fuhgawz-mode-empty-icon {
+  icon-size: 13px;
+  color: rgba(255, 255, 255, 0.70);
+}
+
+.fuhgawz-mode-empty-label {
+  font-size: 0.85em;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
 }
