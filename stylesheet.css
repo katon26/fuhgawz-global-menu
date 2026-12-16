@@ -143,17 +143,9 @@
   spacing: 4px;
 }
 
-/* The whole chip opens the task details (the ⋮ is only the affordance), so
-   give it a clear hover state like any other panel button. */
-.fuhgawz-task-indicator:hover {
+.fuhgawz-task-indicator-unified:hover {
   background-color: rgba(255, 255, 255, 0.10);
   border-radius: 8px;
-}
-
-/* Generous hit area for the ⋮ affordance: it sits at the chip's moving end,
-   so every pixel of target helps. */
-.fuhgawz-task-action-button {
-  padding: 5px 9px;
 }
 
 .fuhgawz-task-indicator-unified {
@@ -166,50 +158,132 @@
   -minimum-hpadding: 0px;
 }
 
-/* Standalone panel button styling when indicator is in slot 2 */
+/* Transparent standalone panel button chrome matching System Metrics & empty-state pills */
 .fuhgawz-task-indicator-standalone,
 .fuhgawz-task-indicator.standalone,
 .panel-button.fuhgawz-task-indicator,
-.panel-button.fuhgawz-task-indicator-standalone {
-  padding-left: 10px;
-  padding-right: 10px;
-  font-weight: 600;
-  border-radius: 6px;
-  background-color: st-mix(-st-accent-color, transparent, 14%);
-  border-width: 1px;
-  border-style: solid;
-  border-color: st-mix(-st-accent-color, transparent, 28%);
-  color: -st-accent-fg-color;
-  transition-duration: 150ms;
+.panel-button.fuhgawz-task-indicator-standalone,
+.fuhgawz-task-indicator-standalone.completed,
+.panel-button.fuhgawz-task-indicator-standalone.completed {
+  background-color: transparent;
+  border-width: 0;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 0 2px;
+  -natural-hpadding: 0px;
+  -minimum-hpadding: 0px;
+  color: #ffffff;
 }
 
 .fuhgawz-task-indicator-standalone:hover,
-.fuhgawz-task-indicator.standalone:hover,
-.panel-button.fuhgawz-task-indicator:hover,
-.panel-button.fuhgawz-task-indicator-standalone:hover {
-  background-color: st-mix(-st-accent-color, transparent, 24%);
-  border-color: st-mix(-st-accent-color, transparent, 45%);
-  color: -st-accent-fg-color;
-}
-
 .fuhgawz-task-indicator-standalone:active,
 .fuhgawz-task-indicator-standalone:checked,
+.fuhgawz-task-indicator-standalone:focus,
+.fuhgawz-task-indicator.standalone:hover,
 .fuhgawz-task-indicator.standalone:active,
 .fuhgawz-task-indicator.standalone:checked,
+.fuhgawz-task-indicator.standalone:focus,
+.panel-button.fuhgawz-task-indicator:hover,
 .panel-button.fuhgawz-task-indicator:active,
 .panel-button.fuhgawz-task-indicator:checked,
+.panel-button.fuhgawz-task-indicator:focus,
+.panel-button.fuhgawz-task-indicator-standalone:hover,
 .panel-button.fuhgawz-task-indicator-standalone:active,
-.panel-button.fuhgawz-task-indicator-standalone:checked {
-  background-color: st-mix(-st-accent-color, transparent, 35%);
-  border-color: st-mix(-st-accent-color, transparent, 55%);
-  color: -st-accent-fg-color;
+.panel-button.fuhgawz-task-indicator-standalone:checked,
+.panel-button.fuhgawz-task-indicator-standalone:focus {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
-.fuhgawz-task-indicator-standalone.completed,
-.panel-button.fuhgawz-task-indicator-standalone.completed {
-  background-color: rgba(46, 194, 126, 0.16);
-  border-color: rgba(46, 194, 126, 0.35);
+/* Style B Active Standalone Task Capsule */
+.fuhgawz-task-capsule {
+  height: 24px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.10);
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  transition-duration: 140ms;
+}
+
+.fuhgawz-task-capsule-content {
+  padding: 0 10px;
+  spacing: 6px;
+}
+
+.fuhgawz-task-indicator-standalone:hover .fuhgawz-task-capsule,
+.fuhgawz-task-capsule.is-open {
+  background-color: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.34);
+  border-color: st-mix(-st-accent-color, transparent, 48%);
+  color: #ffffff;
+}
+
+.fuhgawz-task-indicator-standalone:active .fuhgawz-task-capsule {
+  background-color: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.fuhgawz-task-indicator-standalone:focus .fuhgawz-task-capsule {
+  outline-color: rgba(255, 255, 255, 0.45);
+  outline-color: st-mix(-st-accent-color, transparent, 40%);
+  outline-width: 2px;
+}
+
+.fuhgawz-task-capsule.completed,
+.fuhgawz-task-indicator-standalone.completed .fuhgawz-task-capsule {
+  background-color: rgba(46, 194, 126, 0.14);
+  border-color: rgba(46, 194, 126, 0.38);
+  color: #8ff0a4;
+}
+
+.fuhgawz-task-indicator-standalone.completed:hover .fuhgawz-task-capsule,
+.fuhgawz-task-capsule.completed.is-open {
+  background-color: rgba(46, 194, 126, 0.22);
+  border-color: rgba(46, 194, 126, 0.54);
+  color: #ffffff;
+}
+
+.fuhgawz-task-inline-box {
+  spacing: 6px;
+}
+
+.fuhgawz-task-activity-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.88);
+}
+
+.fuhgawz-task-percent-label {
+  font-size: 0.85em;
+  font-weight: 600;
+  font-variant: tabular-nums;
+  font-feature-settings: "tnum";
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.fuhgawz-task-capsule .fuhgawz-task-icon {
+  icon-size: 13px;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.fuhgawz-task-capsule.completed .fuhgawz-task-icon {
   color: #79dcb0;
+}
+
+.fuhgawz-task-capsule .fuhgawz-task-indicator-label {
+  font-size: 0.85em;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+  max-width: 15em;
+}
+
+.fuhgawz-task-capsule.completed .fuhgawz-task-indicator-label,
+.fuhgawz-task-capsule.completed .fuhgawz-task-indicator-label.completed {
+  color: #8ff0a4;
 }
 
 /* Media playback is a quiet panel control, not a persistent accent capsule. */
@@ -241,6 +315,10 @@
   padding: 0 4px;
   background-color: transparent;
   border-width: 0px;
+}
+
+.fuhgawz-task-indicator-standalone .fuhgawz-task-indicator-box {
+  padding: 0;
 }
 
 .fuhgawz-task-pill {
@@ -295,13 +373,12 @@
   padding: 0 2px;
 }
 
-/* Polished Libadwaita mini buttons for >> and • • • */
+/* Clean mini buttons for unified mode >> and • • • (standalone capsule hides action button) */
 .fuhgawz-task-slider-toggle,
-.fuhgawz-task-toggle-btn,
-.fuhgawz-task-action-button {
+.fuhgawz-task-toggle-btn {
   padding: 2px 7px;
   margin: 0 2px;
-  border-radius: 4px;
+  border-radius: 999px;
   font-size: 0.85em;
   font-weight: bold;
   color: rgba(255, 255, 255, 0.85);
@@ -312,12 +389,22 @@
   transition-duration: 150ms;
 }
 
+.fuhgawz-task-action-button {
+  padding: 2px 6px;
+  margin: 0 1px;
+  border-radius: 999px;
+  border-width: 0;
+  color: rgba(255, 255, 255, 0.82);
+  background-color: transparent;
+  transition-duration: 150ms;
+}
+
 .fuhgawz-task-slider-toggle:hover,
 .fuhgawz-task-toggle-btn:hover,
 .fuhgawz-task-action-button:hover {
   color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.20);
-  border-color: rgba(255, 255, 255, 0.30);
+  background-color: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 .fuhgawz-task-slider-toggle:active,
@@ -325,13 +412,12 @@
 .fuhgawz-task-action-button:active,
 .fuhgawz-task-action-button:checked {
   color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.30);
-  border-color: rgba(255, 255, 255, 0.45);
+  background-color: rgba(255, 255, 255, 0.28);
+  border-color: rgba(255, 255, 255, 0.42);
 }
 
-/* Hairline Progress Bar: crisp 2px height, theme accent (-st-accent-color) and completed green (#2ec27e) */
+/* Hairline Progress Bar & Style B Capsule Fill */
 .fuhgawz-task-progress-bar {
-  height: 2px;
   margin: 0;
   padding: 0;
   color: -st-accent-color;
@@ -340,6 +426,11 @@
 .fuhgawz-task-progress-bar.completed {
   color: #2ec27e;
   background-color: #2ec27e;
+}
+
+.fuhgawz-task-progress-bar.capsule,
+.fuhgawz-task-progress-bar.capsule.completed {
+  background-color: transparent;
 }
 
 /* Recent Tasks Actions inside Recent Items Submenu */
@@ -539,6 +630,74 @@
 .fuhgawz-popover-recent-time {
   font-size: 0.85em;
   color: rgba(255, 255, 255, 0.4);
+}
+
+.fuhgawz-popover-header-row {
+  spacing: 8px;
+  margin-bottom: 2px;
+}
+
+.fuhgawz-popover-clear-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 0.8em;
+  font-weight: 600;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.78);
+  transition-duration: 120ms;
+}
+
+.fuhgawz-popover-clear-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.fuhgawz-popover-clear-btn:active {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.fuhgawz-popover-clear-btn.disabled,
+.fuhgawz-popover-clear-btn:insensitive {
+  opacity: 0.42;
+}
+
+.fuhgawz-popover-media-item {
+  padding: 7px 8px;
+}
+
+.fuhgawz-popover-recent-item:focus,
+.fuhgawz-popover-clear-btn:focus,
+.fuhgawz-popover-media-item:focus {
+  outline-color: #3584e4;
+  outline-color: -st-accent-color;
+  outline-width: 2px;
+}
+
+.fuhgawz-popover-media-icon {
+  icon-size: 16px;
+  color: rgba(255, 255, 255, 0.78);
+  margin-right: 8px;
+}
+
+.fuhgawz-popover-media-text {
+  spacing: 2px;
+}
+
+.fuhgawz-popover-media-title {
+  font-size: 0.92em;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.fuhgawz-popover-media-subtitle {
+  font-size: 0.82em;
+  color: rgba(255, 255, 255, 0.60);
+}
+
+.fuhgawz-popover-empty-label {
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.55);
+  padding: 6px 2px;
 }
 
 
@@ -874,6 +1033,12 @@
   border-color: st-mix(-st-accent-color, transparent, 48%);
 }
 
+.fuhgawz-system-metrics-indicator:focus .fuhgawz-metrics-pill {
+  outline-color: #3584e4;
+  outline-color: -st-accent-color;
+  outline-width: 2px;
+}
+
 .fuhgawz-metrics-segment {
   spacing: 5px;
 }
@@ -899,6 +1064,165 @@
   background-color: rgba(255, 255, 255, 0.22);
 }
 
+/* ── System Metrics Interactive Popover ────────────────────────────────── */
+.fuhgawz-metrics-popover {
+  min-width: 280px;
+  max-width: 340px;
+}
+
+.fuhgawz-metrics-popover .fuhgawz-metrics-value {
+  color: inherit;
+}
+
+.fuhgawz-metrics-popover-cat {
+  font-weight: 600;
+  border-radius: 10px;
+}
+
+.fuhgawz-metrics-cat-summary {
+  font-size: 0.9em;
+  font-weight: 600;
+  opacity: 0.78;
+  margin-right: 6px;
+}
+
+.fuhgawz-metrics-sensor-row {
+  spacing: 8px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.fuhgawz-metrics-row-label {
+  font-size: 0.92em;
+  opacity: 0.88;
+}
+
+.fuhgawz-metrics-row-value {
+  font-size: 0.92em;
+  font-weight: 600;
+  opacity: 0.92;
+}
+
+.fuhgawz-metrics-pin-btn {
+  width: 26px;
+  height: 26px;
+  padding: 4px;
+  border-radius: 999px;
+  background-color: transparent;
+  color: inherit;
+  opacity: 0.55;
+  transition-duration: 120ms;
+}
+
+.fuhgawz-metrics-pin-btn:hover {
+  opacity: 0.95;
+  background-color: rgba(128, 128, 128, 0.16);
+}
+
+.fuhgawz-metrics-pin-btn:focus {
+  outline-color: #3584e4;
+  outline-color: -st-accent-color;
+  outline-width: 2px;
+}
+
+.fuhgawz-metrics-pin-btn.pinned {
+  opacity: 1.0;
+  background-color: rgba(53, 132, 228, 0.18);
+  background-color: st-mix(-st-accent-color, transparent, 18%);
+  color: #3584e4;
+  color: -st-accent-color;
+}
+
+.fuhgawz-metrics-pin-btn.pinned:hover {
+  background-color: rgba(53, 132, 228, 0.28);
+  background-color: st-mix(-st-accent-color, transparent, 28%);
+}
+
+.fuhgawz-metrics-pin-icon {
+  icon-size: 14px;
+  -st-icon-style: symbolic;
+  color: inherit;
+}
+
+.fuhgawz-metrics-empty-row {
+  padding: 8px 12px;
+}
+
+.fuhgawz-metrics-empty-label {
+  font-size: 0.9em;
+  opacity: 0.72;
+}
+
+.fuhgawz-metrics-feedback-item {
+  padding: 4px 10px;
+}
+
+.fuhgawz-metrics-feedback-box {
+  spacing: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background-color: rgba(53, 132, 228, 0.16);
+  background-color: st-mix(-st-accent-color, transparent, 16%);
+  color: inherit;
+}
+
+.fuhgawz-metrics-feedback-icon {
+  icon-size: 14px;
+  -st-icon-style: symbolic;
+  color: #3584e4;
+  color: -st-accent-color;
+}
+
+.fuhgawz-metrics-feedback-label {
+  font-size: 0.85em;
+  font-weight: 500;
+}
+
+.fuhgawz-metrics-footer-item {
+  padding: 4px 12px 6px 12px;
+}
+
+.fuhgawz-metrics-footer {
+  spacing: 12px;
+  padding-top: 2px;
+}
+
+.fuhgawz-metrics-circle-btn {
+  width: 34px;
+  height: 34px;
+  padding: 8px;
+  border-radius: 999px;
+  background-color: rgba(128, 128, 128, 0.14);
+  color: inherit;
+  transition-duration: 120ms;
+}
+
+.fuhgawz-metrics-circle-btn:hover {
+  background-color: rgba(128, 128, 128, 0.24);
+}
+
+.fuhgawz-metrics-circle-btn:active {
+  background-color: rgba(53, 132, 228, 0.24);
+  background-color: st-mix(-st-accent-color, transparent, 24%);
+}
+
+.fuhgawz-metrics-circle-btn:focus {
+  outline-color: #3584e4;
+  outline-color: -st-accent-color;
+  outline-width: 2px;
+}
+
+.fuhgawz-metrics-circle-btn.disabled,
+.fuhgawz-metrics-circle-btn:insensitive {
+  opacity: 0.42;
+}
+
+.fuhgawz-metrics-circle-icon {
+  icon-size: 16px;
+  -st-icon-style: symbolic;
+  color: inherit;
+}
+
 /* ── Empty-State Mode Pill (MPRIS / Tasks Mode Feedback) ───────────────── */
 .fuhgawz-task-indicator-standalone.fuhgawz-mode-empty,
 .panel-button.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty {
@@ -911,7 +1235,11 @@
 }
 
 .fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:hover,
-.panel-button.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:hover {
+.panel-button.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:hover,
+.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:active,
+.panel-button.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:active,
+.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:focus,
+.panel-button.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:focus {
   background-color: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -927,6 +1255,28 @@
   border-style: solid;
   border-color: rgba(255, 255, 255, 0.20);
   color: rgba(255, 255, 255, 0.78);
+  transition-duration: 140ms;
+}
+
+.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:hover .fuhgawz-mode-empty-pill,
+.fuhgawz-mode-empty-pill.is-open {
+  background-color: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.36);
+  border-color: st-mix(-st-accent-color, transparent, 48%);
+  color: #ffffff;
+}
+
+.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty:focus .fuhgawz-mode-empty-pill {
+  outline-color: #3584e4;
+  outline-color: -st-accent-color;
+  outline-width: 2px;
+}
+
+.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty.fuhgawz-mode-empty-disabled .fuhgawz-mode-empty-pill,
+.fuhgawz-task-indicator-standalone.fuhgawz-mode-empty.fuhgawz-mode-empty-disabled:hover .fuhgawz-mode-empty-pill {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.55);
 }
 
 .fuhgawz-mode-empty-icon {

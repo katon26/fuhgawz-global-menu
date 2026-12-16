@@ -12,7 +12,15 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 
 import { ExtensionPreferences, gettext as _ } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
-import { MAX_SELECTED_SENSORS, SystemMetricsProvider, normalizeSelectedSensorIds } from './src/systemMetricsProvider.js';
+import {
+    MAX_CONFIGURABLE_SENSORS,
+    MAX_SELECTED_SENSORS,
+    SYSTEM_MONITOR_FALLBACK_ICONS,
+    SYSTEM_MONITOR_ICON_NAME,
+    SystemMetricsProvider,
+    createSymbolicGIcon,
+    normalizeSelectedSensorIds,
+} from './src/systemMetricsProvider.js';
 
 function loadIconsMetadata(sourcePath) {
     const textDecoder = new TextDecoder();
@@ -886,9 +894,88 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
     // Group 6: System Metrics
     const metricsGroup = new Adw.PreferencesGroup({
         title: gettextFunc('System Metrics'),
-        description: gettextFunc('Choose up to 3 native system sensors for the top panel metrics pill.'),
+        description: gettextFunc('Configure panel placement, sensor limit, and pinned native system sensors for the metrics pill.'),
     });
     page.add(metricsGroup);
+
+    const hasMetricsSettingsKey = (key) => {
+        if (!settings)
+            return false;
+        try {
+            const schema = settings.settings_schema;
+            return !schema || typeof schema.has_key !== 'function' || schema.has_key(key);
+        } catch (error) {
+            return false;
+        }
+    };
+
+    const metricsPlacements = ['left-mode', 'right-dock'];
+    const readMetricsPlacement = () => {
+        try {
+            if (hasMetricsSettingsKey('metrics-panel-placement')) {
+                const val = settings.get_string('metrics-panel-placement');
+                if (metricsPlacements.includes(val))
+                    return val;
+            }
+        } catch (error) {}
+        return 'left-mode';
+    };
+
+    const getConfiguredMaxSensors = () => {
+        try {
+            if (hasMetricsSettingsKey('metrics-max-sensors')) {
+                const raw = settings.get_int('metrics-max-sensors');
+                if (Number.isFinite(raw))
+                    return Math.max(1, Math.min(MAX_CONFIGURABLE_SENSORS, Math.trunc(raw)));
+            }
+        } catch (error) {}
+        return MAX_SELECTED_SENSORS;
+    };
+
+    const metricsPlacementList = new Gtk.StringList();
+    metricsPlacementList.append(gettextFunc('Left Scroll Mode (Default)'));
+    metricsPlacementList.append(gettextFunc('Right Top Bar Dock'));
+
+    const hasMetricsPlacementKey = hasMetricsSettingsKey('metrics-panel-placement');
+    const metricsPlacementRow = new Adw.ComboRow({
+        title: gettextFunc('Panel Placement'),
+        subtitle: gettextFunc('Place the metrics pill inside the left scroll-mode cycle or dock it continuously on the right top bar.'),
+        model: metricsPlacementList,
+        selected: Math.max(0, metricsPlacements.indexOf(readMetricsPlacement())),
+    });
+    metricsPlacementRow.sensitive = hasMetricsPlacementKey;
+    metricsPlacementRow.connect('notify::selected', (widget) => {
+        if (!hasMetricsPlacementKey || widget.selected < 0 || widget.selected >= metricsPlacements.length)
+            return;
+        const placement = metricsPlacements[widget.selected];
+        if (readMetricsPlacement() !== placement)
+            settings.set_string('metrics-panel-placement', placement);
+    });
+    metricsGroup.add(metricsPlacementRow);
+
+    const hasMetricsMaxSensorsKey = hasMetricsSettingsKey('metrics-max-sensors');
+    const maxSensorsAdjustment = new Gtk.Adjustment({
+        lower: 1,
+        upper: MAX_CONFIGURABLE_SENSORS,
+        step_increment: 1,
+        page_increment: 1,
+        value: getConfiguredMaxSensors(),
+    });
+    const maxSensorsRow = new Adw.SpinRow({
+        title: gettextFunc('Maximum Pill Sensors'),
+        subtitle: gettextFunc('Maximum number of pinned sensors displayed in the panel pill (1 to 6).'),
+        adjustment: maxSensorsAdjustment,
+    });
+    maxSensorsRow.sensitive = hasMetricsMaxSensorsKey;
+    if (hasMetricsMaxSensorsKey) {
+        settings.bind(
+            'metrics-max-sensors',
+            maxSensorsAdjustment,
+            'value',
+            Gio.SettingsBindFlags.DEFAULT
+        );
+    }
+    metricsGroup.add(maxSensorsRow);
 
     const metricsStatusRow = new Adw.ActionRow({
         title: GLib.markup_escape_text(gettextFunc('Discovering system sensors…'), -1),
@@ -904,9 +991,12 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
     const metricsProvider = new SystemMetricsProvider();
     const sensorRowMap = new Map();
     let discoveredSensors = [];
+    let discoveryComplete = false;
     let metricsDisposed = false;
     let syncingMetricRows = false;
     let metricsSettingsSignalId = 0;
+    let metricsPlacementSignalId = 0;
+    let metricsMaxSensorsSignalId = 0;
     let metricsCloseSignalId = 0;
 
     const getStoredSelected = () => {
@@ -917,7 +1007,7 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
         }
     };
 
-    const updateMetricsStatusRow = (selectedIds) => {
+    const updateMetricsStatusRow = (selectedIds, maxSensors = getConfiguredMaxSensors()) => {
         if (discoveredSensors.length === 0) {
             metricsStatusIcon.set_from_icon_name('dialog-warning-symbolic');
             metricsStatusRow.set_title(GLib.markup_escape_text(gettextFunc('System metrics unavailable'), -1));
@@ -934,22 +1024,38 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
             ));
             return;
         }
-        metricsStatusIcon.set_from_icon_name('utilities-system-monitor-symbolic');
+        const monitorGIcon = createSymbolicGIcon(SYSTEM_MONITOR_ICON_NAME, SYSTEM_MONITOR_FALLBACK_ICONS);
+        if (monitorGIcon)
+            metricsStatusIcon.set_from_gicon(monitorGIcon);
+        else
+            metricsStatusIcon.set_from_icon_name(SYSTEM_MONITOR_ICON_NAME);
         metricsStatusRow.set_title(GLib.markup_escape_text(
-            `${gettextFunc('Selected Sensors')} (${selectedIds.length} / ${MAX_SELECTED_SENSORS})`, -1
+            `${gettextFunc('Selected Sensors')} (${selectedIds.length} / ${maxSensors})`, -1
         ));
-        const limitNote = selectedIds.length >= MAX_SELECTED_SENSORS
-            ? gettextFunc('Maximum of 3 sensors selected. Deselect one to choose another.')
-            : gettextFunc('Up to 3 sensors appear in the panel pill. Unavailable sensors fall back to CPU.');
+        let limitNote;
+        if (selectedIds.length >= maxSensors) {
+            limitNote = maxSensors === 1
+                ? gettextFunc('Maximum of 1 sensor selected. Deselect it to choose another.')
+                : gettextFunc('Maximum of %d sensors selected. Deselect one to choose another.').replace('%d', String(maxSensors));
+        } else {
+            limitNote = maxSensors === 1
+                ? gettextFunc('Up to 1 sensor appears in the panel pill. Unavailable sensors fall back to CPU.')
+                : gettextFunc('Up to %d sensors appear in the panel pill. Unavailable sensors fall back to CPU.').replace('%d', String(maxSensors));
+        }
         metricsStatusRow.set_subtitle(GLib.markup_escape_text(limitNote, -1));
     };
 
     const syncMetricRowsFromSettings = () => {
-        if (metricsDisposed)
+        if (metricsDisposed || !discoveryComplete)
             return;
-        const effectiveSelected = normalizeSelectedSensorIds(getStoredSelected(), discoveredSensors);
+        const maxSensors = getConfiguredMaxSensors();
+        const effectiveSelected = normalizeSelectedSensorIds(
+            getStoredSelected(),
+            discoveredSensors,
+            { maxSensors }
+        );
         const activeSet = new Set(effectiveSelected);
-        const atCap = effectiveSelected.length >= MAX_SELECTED_SENSORS;
+        const atCap = effectiveSelected.length >= maxSensors;
 
         syncingMetricRows = true;
         try {
@@ -959,7 +1065,7 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
                     row.active = isActive;
                 row.sensitive = isActive || !atCap;
             }
-            updateMetricsStatusRow(effectiveSelected);
+            updateMetricsStatusRow(effectiveSelected, maxSensors);
         } finally {
             syncingMetricRows = false;
         }
@@ -972,6 +1078,14 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
         if (metricsSettingsSignalId) {
             try { settings.disconnect(metricsSettingsSignalId); } catch (error) {}
             metricsSettingsSignalId = 0;
+        }
+        if (metricsPlacementSignalId) {
+            try { settings.disconnect(metricsPlacementSignalId); } catch (error) {}
+            metricsPlacementSignalId = 0;
+        }
+        if (metricsMaxSensorsSignalId) {
+            try { settings.disconnect(metricsMaxSensorsSignalId); } catch (error) {}
+            metricsMaxSensorsSignalId = 0;
         }
         if (window && metricsCloseSignalId) {
             try { window.disconnect(metricsCloseSignalId); } catch (error) {}
@@ -989,6 +1103,21 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
     }
 
     metricsSettingsSignalId = settings.connect('changed::system-metric-sensors', syncMetricRowsFromSettings);
+    if (hasMetricsPlacementKey) {
+        metricsPlacementSignalId = settings.connect('changed::metrics-panel-placement', () => {
+            const idx = metricsPlacements.indexOf(readMetricsPlacement());
+            if (idx !== -1 && metricsPlacementRow.selected !== idx)
+                metricsPlacementRow.selected = idx;
+        });
+    }
+    if (hasMetricsMaxSensorsKey) {
+        metricsMaxSensorsSignalId = settings.connect('changed::metrics-max-sensors', () => {
+            const cap = getConfiguredMaxSensors();
+            if (maxSensorsAdjustment.value !== cap)
+                maxSensorsAdjustment.value = cap;
+            syncMetricRowsFromSettings();
+        });
+    }
 
     (async () => {
         try {
@@ -997,6 +1126,7 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
                 return;
 
             discoveredSensors = Array.isArray(sensors) ? sensors : [];
+            discoveryComplete = true;
             const labelCounts = new Map();
             for (const sensor of discoveredSensors)
                 labelCounts.set(sensor.label, (labelCounts.get(sensor.label) || 0) + 1);
@@ -1017,22 +1147,31 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
                 row.connect('notify::active', (widget) => {
                     if (syncingMetricRows || metricsDisposed)
                         return;
-                    const current = normalizeSelectedSensorIds(getStoredSelected(), discoveredSensors);
+                    const maxSensors = getConfiguredMaxSensors();
+                    const current = normalizeSelectedSensorIds(
+                        getStoredSelected(),
+                        discoveredSensors,
+                        { maxSensors }
+                    );
                     let next;
                     if (widget.active) {
                         if (current.includes(sensor.id)) {
                             next = current;
-                        } else if (current.length >= MAX_SELECTED_SENSORS) {
+                        } else if (current.length >= maxSensors) {
                             syncingMetricRows = true;
                             widget.active = false;
                             syncingMetricRows = false;
                             return;
                         } else {
-                            next = normalizeSelectedSensorIds([...current, sensor.id], discoveredSensors);
+                            next = normalizeSelectedSensorIds(
+                                [...current, sensor.id],
+                                discoveredSensors,
+                                { maxSensors }
+                            );
                         }
                     } else {
                         const remaining = current.filter(id => id !== sensor.id);
-                        next = normalizeSelectedSensorIds(remaining, discoveredSensors);
+                        next = normalizeSelectedSensorIds(remaining, discoveredSensors, { maxSensors });
                     }
                     settings.set_strv('system-metric-sensors', next);
                     syncMetricRowsFromSettings();
@@ -1044,6 +1183,7 @@ function createGlobalMenuPage(settings, gettextFunc, window = null) {
         } catch (error) {
             if (!metricsDisposed) {
                 discoveredSensors = [];
+                discoveryComplete = true;
                 updateMetricsStatusRow([]);
             }
         }

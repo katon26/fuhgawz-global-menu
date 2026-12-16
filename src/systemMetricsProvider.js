@@ -6,9 +6,43 @@ import GLib from 'gi://GLib';
 
 const DEFAULT_POLL_INTERVAL_MS = 1200;
 export const MAX_SELECTED_SENSORS = 3;
+export const MAX_CONFIGURABLE_SENSORS = 6;
 export const DEFAULT_METRIC_SENSOR_ID = 'cpu_usage';
 export const DEFAULT_METRIC_SENSOR_IDS = Object.freeze(['cpu_usage', 'mem_usage', 'load_1m']);
+export const SYSTEM_MONITOR_ICON_NAME = 'utilities-system-monitor-symbolic';
+export const SYSTEM_MONITOR_FALLBACK_ICONS = Object.freeze([
+    'power-profile-performance-symbolic',
+    'applications-system-symbolic',
+]);
 const WHOLE_DISK_RE = /^(nvme\d+n\d+|sd[a-z]+|vd[a-z]+|hd[a-z]+|xvd[a-z]+|mmcblk\d+)$/;
+
+/**
+ * Create a Gio.ThemedIcon that tries `primaryName` first and walks verified symbolic fallbacks.
+ *
+ * @param {string} primaryName
+ * @param {readonly string[]} [fallbackNames]
+ * @returns {Gio.ThemedIcon|null}
+ */
+export function createSymbolicGIcon(primaryName, fallbackNames = []) {
+    const names = [];
+    for (const candidate of [primaryName, ...(Array.isArray(fallbackNames) ? fallbackNames : [])]) {
+        if (typeof candidate !== 'string')
+            continue;
+        const trimmed = candidate.trim();
+        if (trimmed && !names.includes(trimmed))
+            names.push(trimmed);
+    }
+    if (names.length === 0)
+        return null;
+    return Gio.ThemedIcon.new_from_names(names);
+}
+
+function clampSensorCap(limit, fallback = MAX_SELECTED_SENSORS) {
+    const value = limit !== null && limit !== '' && typeof limit !== 'boolean' && Number.isFinite(Number(limit))
+        ? Number(limit)
+        : fallback;
+    return Math.max(0, Math.min(MAX_CONFIGURABLE_SENSORS, value));
+}
 
 /**
  * Normalize, deduplicate, cap, and optionally filter selected sensor IDs against discovered sensors.
@@ -27,15 +61,7 @@ export function normalizeSelectedSensorIds(
         allowEmpty = false,
     } = {}
 ) {
-    const cap = Math.max(
-        0,
-        Math.min(
-            MAX_SELECTED_SENSORS,
-            maxSensors !== null && maxSensors !== '' && Number.isFinite(Number(maxSensors))
-                ? Number(maxSensors)
-                : MAX_SELECTED_SENSORS
-        )
-    );
+    const cap = clampSensorCap(maxSensors, MAX_SELECTED_SENSORS);
     let validSet = null;
     if (availableIds instanceof Set) {
         validSet = availableIds;
@@ -136,7 +162,7 @@ export function formatMetricReadingSegment(reading) {
 }
 
 /**
- * Format and deduplicate up to 3 valid sensor readings for the panel metrics pill.
+ * Format and deduplicate up to maxSegments (default 3, max 6) valid sensor readings for the panel metrics pill.
  *
  * @param {Array<object>|null|undefined} readings
  * @param {number} [maxSegments]
@@ -145,15 +171,7 @@ export function formatMetricReadingSegment(reading) {
 export function buildMetricPillSegments(readings, maxSegments = MAX_SELECTED_SENSORS) {
     if (!Array.isArray(readings) || readings.length === 0)
         return [];
-    const cap = Math.max(
-        0,
-        Math.min(
-            MAX_SELECTED_SENSORS,
-            maxSegments !== null && maxSegments !== '' && Number.isFinite(Number(maxSegments))
-                ? Number(maxSegments)
-                : MAX_SELECTED_SENSORS
-        )
-    );
+    const cap = clampSensorCap(maxSegments, MAX_SELECTED_SENSORS);
     const segments = [];
     const seenIds = new Set();
     for (const reading of readings) {
@@ -832,15 +850,15 @@ export class NativeLinuxMetricsBackend {
                 const pct = computeCpuUsagePercent(this._prevCpu, curr);
                 if (curr) nextCpu = curr;
                 if (pct !== null)
-                    readings.push({ id, label: descriptor.label, value: pct, unit: '%', sampledAt: nowWallMs });
+                    readings.push({ id, category: descriptor.category, label: descriptor.label, value: pct, unit: '%', sampledAt: nowWallMs });
             } else if (sampler.kind === 'mem') {
                 const val = parseProcMeminfo(await this._readText('/proc/meminfo', cancellable));
                 if (val !== null)
-                    readings.push({ id, label: descriptor.label, value: val, unit: '%', sampledAt: nowWallMs });
+                    readings.push({ id, category: descriptor.category, label: descriptor.label, value: val, unit: '%', sampledAt: nowWallMs });
             } else if (sampler.kind === 'load') {
                 const val = parseProcLoadavg(await this._readText('/proc/loadavg', cancellable));
                 if (val !== null)
-                    readings.push({ id, label: descriptor.label, value: val, unit: '', sampledAt: nowWallMs });
+                    readings.push({ id, category: descriptor.category, label: descriptor.label, value: val, unit: '', sampledAt: nowWallMs });
             } else if (sampler.kind === 'net_rx' || sampler.kind === 'net_tx') {
                 const curr = parseProcNetDev(await getNetText());
                 if (curr && this._prevNet) {
@@ -850,7 +868,7 @@ export class NativeLinuxMetricsBackend {
                         : computeByteRate(this._prevNet.txBytes, curr.txBytes, dtMs);
                     if (rate !== null) {
                         const fmt = formatByteRate(rate);
-                        readings.push({ id, label: descriptor.label, value: fmt.value, unit: fmt.unit, sampledAt: nowWallMs });
+                        readings.push({ id, category: descriptor.category, label: descriptor.label, value: fmt.value, unit: fmt.unit, sampledAt: nowWallMs });
                     }
                 }
                 if (curr)
@@ -864,7 +882,7 @@ export class NativeLinuxMetricsBackend {
                         : computeByteRate(this._prevDisk.writeBytes, curr.writeBytes, dtMs);
                     if (rate !== null) {
                         const fmt = formatByteRate(rate);
-                        readings.push({ id, label: descriptor.label, value: fmt.value, unit: fmt.unit, sampledAt: nowWallMs });
+                        readings.push({ id, category: descriptor.category, label: descriptor.label, value: fmt.value, unit: fmt.unit, sampledAt: nowWallMs });
                     }
                 }
                 if (curr)
@@ -872,11 +890,11 @@ export class NativeLinuxMetricsBackend {
             } else if (sampler.kind === 'storage_root') {
                 const pct = await this._queryMountUsage('/', cancellable);
                 if (pct !== null)
-                    readings.push({ id, label: descriptor.label, value: pct, unit: '%', sampledAt: nowWallMs });
+                    readings.push({ id, category: descriptor.category, label: descriptor.label, value: pct, unit: '%', sampledAt: nowWallMs });
             } else if (sampler.kind === 'gpu_busy') {
                 const pct = parseGpuBusyPercent(await this._readText(sampler.path, cancellable));
                 if (pct !== null)
-                    readings.push({ id, label: descriptor.label, value: pct, unit: '%', sampledAt: nowWallMs });
+                    readings.push({ id, category: descriptor.category, label: descriptor.label, value: pct, unit: '%', sampledAt: nowWallMs });
             } else if (sampler.kind === 'battery') {
                 const [type, present, capacity] = await Promise.all([
                     this._readText(`${sampler.base}/type`, cancellable),
@@ -885,11 +903,11 @@ export class NativeLinuxMetricsBackend {
                 ]);
                 const val = parseBatteryReading({ type, present: present ?? '1', capacity });
                 if (val !== null)
-                    readings.push({ id, label: descriptor.label, value: val, unit: '%', sampledAt: nowWallMs });
+                    readings.push({ id, category: descriptor.category, label: descriptor.label, value: val, unit: '%', sampledAt: nowWallMs });
             } else if (sampler.kind === 'hwmon') {
                 const val = parseHwmonScalar(await this._readText(sampler.path, cancellable), sampler.hwKind);
                 if (val !== null)
-                    readings.push({ id, label: descriptor.label, value: val, unit: descriptor.unit, sampledAt: nowWallMs });
+                    readings.push({ id, category: descriptor.category, label: descriptor.label, value: val, unit: descriptor.unit, sampledAt: nowWallMs });
             }
         }
 
@@ -921,10 +939,14 @@ export class SystemMetricsProvider {
         this._active = false;
         this._destroyed = false;
         this._pollInFlight = false;
+        this._pendingImmediatePoll = false;
         this._pollToken = 0;
         this._pollCount = 0;
+        this._maxSensors = MAX_SELECTED_SENSORS;
         this._requestedIds = ['cpu_usage'];
         this._onReadings = null;
+        this._sampleAll = false;
+        this._onAllReadings = null;
         this._sawNonEmptySample = false;
     }
 
@@ -969,19 +991,29 @@ export class SystemMetricsProvider {
     }
 
     /**
-     * Begin periodic sampling for up to 3 requested sensor IDs.
+     * Begin periodic sampling for requested sensor IDs.
      *
      * @param {string[]} sensorIds
-     * @param {(readings: Array<{ id: string, label: string, value: number, unit: string, sampledAt: number }>) => void} onReadings
+     * @param {(readings: Array<{ id: string, category?: string, label: string, value: number, unit: string, sampledAt: number }>) => void} onReadings
+     * @param {{ maxSensors?: number, onAllReadings?: ((readings: Array<object>, descriptors: Array<object>) => void)|null }} [options]
      */
-    start(sensorIds, onReadings) {
+    start(sensorIds, onReadings, options = {}) {
         if (this._destroyed || typeof onReadings !== 'function')
             return;
 
         this.stop();
 
-        this._requestedIds = normalizeSelectedSensorIds(sensorIds);
+        const {
+            maxSensors = MAX_SELECTED_SENSORS,
+            onAllReadings = null,
+        } = options || {};
+
+        this._maxSensors = clampSensorCap(maxSensors, MAX_SELECTED_SENSORS);
+        this._requestedIds = normalizeSelectedSensorIds(sensorIds, null, {
+            maxSensors: this._maxSensors,
+        });
         this._onReadings = onReadings;
+        this._onAllReadings = typeof onAllReadings === 'function' ? onAllReadings : null;
         this._active = true;
         this._sawNonEmptySample = false;
         this._pollCount = 0;
@@ -998,11 +1030,91 @@ export class SystemMetricsProvider {
         });
     }
 
+    /**
+     * Return true when periodic sensor polling is currently active.
+     *
+     * @returns {boolean}
+     */
+    isActive() {
+        return Boolean(this._active && !this._destroyed);
+    }
+
+    /**
+     * Update requested sensor IDs and/or cap without resetting delta baselines,
+     * stopping the active timer, or clearing open-popover full-catalog sampling.
+     *
+     * @param {string[]|undefined} sensorIds
+     * @param {{ maxSensors?: number }} [options]
+     * @returns {boolean}
+     */
+    updateConfig(sensorIds, options = {}) {
+        if (this._destroyed || !this._active)
+            return false;
+
+        const opts = options || {};
+        if (opts.maxSensors !== undefined)
+            this._maxSensors = clampSensorCap(opts.maxSensors, this._maxSensors);
+
+        const nextIds = sensorIds !== undefined ? sensorIds : this._requestedIds;
+        this._requestedIds = normalizeSelectedSensorIds(nextIds, null, {
+            maxSensors: this._maxSensors,
+        });
+
+        if (this._pollInFlight)
+            this._pendingImmediatePoll = true;
+        else
+            this._triggerPoll();
+
+        return true;
+    }
+
+    /**
+     * Toggle whether each poll samples all discovered sensors (for open popover)
+     * or only the pinned panel sensors.
+     *
+     * @param {boolean} enabled
+     */
+    setSampleAll(enabled) {
+        if (this._destroyed)
+            return;
+        const next = Boolean(enabled);
+        const wasEnabled = this._sampleAll;
+        this._sampleAll = next;
+        if (!wasEnabled && next && this._active) {
+            if (this._pollInFlight)
+                this._pendingImmediatePoll = true;
+            else
+                this._triggerPoll();
+        }
+    }
+
+    /**
+     * Force sensor re-discovery, reset delta baselines, and trigger an immediate poll if active.
+     *
+     * @returns {Promise<Array<{ id: string, category: string, label: string, unit: string }>>}
+     */
+    async rescan() {
+        if (this._destroyed)
+            return [];
+        this._backend?.resetBaselines?.();
+        const sensors = await this.discoverSensors({ force: true });
+        if (this._destroyed)
+            return [];
+        if (this._active) {
+            if (this._pollInFlight)
+                this._pendingImmediatePoll = true;
+            else
+                await this._triggerPoll();
+        }
+        return sensors;
+    }
+
     async _triggerPoll() {
         if (this._destroyed || !this._active || this._pollInFlight)
             return;
 
         this._pollInFlight = true;
+        this._pendingImmediatePoll = false;
         const pollToken = ++this._pollToken;
         const cancellable = this._cancellable;
         try {
@@ -1012,40 +1124,81 @@ export class SystemMetricsProvider {
                 return;
 
             this._pollCount++;
-            const availableSet = new Set((this._cachedSensors || []).map(s => s.id));
+            const sensors = this._cachedSensors || [];
+            const availableSet = new Set(sensors.map(s => s.id));
             let targetIds = this._requestedIds.filter(id => availableSet.has(id));
             if (targetIds.length === 0)
                 targetIds = availableSet.has('cpu_usage') ? ['cpu_usage'] : [];
 
-            let readings = targetIds.length > 0
-                ? await this._backend.sample(targetIds, cancellable)
-                : [];
+            let readings;
+            if (this._sampleAll) {
+                const allIds = sensors.map(s => s.id);
+                const allReadings = allIds.length > 0
+                    ? await this._backend.sample(allIds, cancellable)
+                    : [];
 
-            if (!this._active || this._destroyed || cancellable?.is_cancelled?.())
-                return;
-
-            // If all configured sensors failed/disappeared, fall back to CPU.
-            if (readings.length === 0 && (this._sawNonEmptySample || this._pollCount > 1) && !targetIds.includes('cpu_usage') && availableSet.has('cpu_usage')) {
-                readings = await this._backend.sample(['cpu_usage'], cancellable);
                 if (!this._active || this._destroyed || cancellable?.is_cancelled?.())
                     return;
+
+                const byId = new Map();
+                for (const reading of allReadings) {
+                    if (reading && typeof reading.id === 'string' && !byId.has(reading.id))
+                        byId.set(reading.id, reading);
+                }
+
+                readings = [];
+                for (const id of targetIds) {
+                    const reading = byId.get(id);
+                    if (reading)
+                        readings.push(reading);
+                }
+
+                // If all configured sensors failed/disappeared, fall back to CPU.
+                if (readings.length === 0 && (this._sawNonEmptySample || this._pollCount > 1) && !targetIds.includes('cpu_usage') && availableSet.has('cpu_usage')) {
+                    const cpuFallback = byId.get('cpu_usage');
+                    if (cpuFallback)
+                        readings = [cpuFallback];
+                }
+
+                if (this._sampleAll)
+                    this._onAllReadings?.(allReadings, sensors.slice());
+            } else {
+                readings = targetIds.length > 0
+                    ? await this._backend.sample(targetIds, cancellable)
+                    : [];
+
+                if (!this._active || this._destroyed || cancellable?.is_cancelled?.())
+                    return;
+
+                // If all configured sensors failed/disappeared, fall back to CPU.
+                if (readings.length === 0 && (this._sawNonEmptySample || this._pollCount > 1) && !targetIds.includes('cpu_usage') && availableSet.has('cpu_usage')) {
+                    readings = await this._backend.sample(['cpu_usage'], cancellable);
+                    if (!this._active || this._destroyed || cancellable?.is_cancelled?.())
+                        return;
+                }
             }
 
             if (readings.length > 0)
                 this._sawNonEmptySample = true;
 
-            this._onReadings?.(readings.slice(0, MAX_SELECTED_SENSORS));
+            this._onReadings?.(readings.slice(0, this._maxSensors));
         } catch (e) {
             // Keep polling resilient across transient sysfs read failures.
         } finally {
-            if (this._pollToken === pollToken)
+            if (this._pollToken === pollToken) {
                 this._pollInFlight = false;
+                if (this._pendingImmediatePoll && this._active && !this._destroyed) {
+                    this._pendingImmediatePoll = false;
+                    this._triggerPoll();
+                }
+            }
         }
     }
 
     stop() {
         this._active = false;
         this._pollToken++;
+        this._pendingImmediatePoll = false;
         if (this._timerId) {
             GLib.source_remove(this._timerId);
             this._timerId = 0;
@@ -1054,7 +1207,10 @@ export class SystemMetricsProvider {
             try { this._cancellable.cancel(); } catch (e) {}
             this._cancellable = null;
         }
+        this._maxSensors = MAX_SELECTED_SENSORS;
+        this._sampleAll = false;
         this._onReadings = null;
+        this._onAllReadings = null;
         this._pollInFlight = false;
         this._backend?.resetBaselines?.();
     }

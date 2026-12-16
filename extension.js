@@ -32,13 +32,14 @@ import { TaskIndicatorButton } from './src/taskIndicatorButton.js';
 import { TerminalTaskSource } from './src/terminalTaskSource.js';
 import {
     DEFAULT_METRIC_SENSOR_IDS,
+    MAX_CONFIGURABLE_SENSORS,
     MAX_SELECTED_SENSORS,
     SystemMetricsProvider,
-    buildMetricPillSegments,
     normalizeSelectedSensorIds,
 } from './src/systemMetricsProvider.js';
+import { SystemMetricsIndicator, togglePinnedSensor } from './src/systemMetricsIndicator.js';
 import { bindPanelScrollCapture, isPanelMenuScrollEvent } from './src/panelScrollBinding.js';
-import { PANEL_MODES, nextPanelMode } from './src/panelModes.js';
+import { PANEL_MODES, getActivePanelModes, nextPanelMode } from './src/panelModes.js';
 
 // ── D-Bus Interface XML ──────────────────────────────────────────────────────
 
@@ -2264,179 +2265,6 @@ class GtkMenuButton extends PanelMenu.Button {
     }
 });
 
-const SystemMetricsIndicator = GObject.registerClass(
-class SystemMetricsIndicator extends PanelMenu.Button {
-    _init(globalMenu) {
-        super._init(0.0, 'FUHGlobeSystemMetricsIndicator', true);
-        this._globalMenu = globalMenu;
-        this._destroyed = false;
-        this._panelView = 'menu';
-        this._segments = [];
-        this._segmentSlots = [];
-        this.add_style_class_name('fuhgawz-panel-button');
-        this.add_style_class_name('fuhgawz-system-metrics-indicator');
-
-        this._box = new St.BoxLayout({
-            style_class: 'panel-status-menu-box fuhgawz-menu-box',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-
-        this._pill = new St.BoxLayout({
-            style_class: 'fuhgawz-metrics-pill',
-            reactive: false,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-
-        for (let i = 0; i < MAX_SELECTED_SENSORS; i++) {
-            let divider = null;
-            if (i > 0) {
-                divider = new St.Widget({
-                    style_class: 'fuhgawz-metrics-divider',
-                    reactive: false,
-                    y_align: Clutter.ActorAlign.CENTER,
-                });
-                divider.hide();
-                divider.visible = false;
-                this._pill.add_child(divider);
-            }
-
-            const segmentBox = new St.BoxLayout({
-                style_class: 'fuhgawz-metrics-segment',
-                reactive: false,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            const labelWidget = new St.Label({
-                text: '',
-                style_class: 'fuhgawz-metrics-label',
-                reactive: false,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            if (labelWidget.clutter_text)
-                labelWidget.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-
-            const valueWidget = new St.Label({
-                text: '',
-                style_class: 'fuhgawz-metrics-value',
-                reactive: false,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-
-            segmentBox.add_child(labelWidget);
-            segmentBox.add_child(valueWidget);
-            segmentBox.hide();
-            segmentBox.visible = false;
-            this._pill.add_child(segmentBox);
-
-            this._segmentSlots.push({
-                box: segmentBox,
-                label: labelWidget,
-                value: valueWidget,
-                divider,
-            });
-        }
-
-        this._box.add_child(this._pill);
-        this.add_child(this._box);
-        this.accessible_name = '';
-        this._syncVisibility();
-
-        // This is a passive panel section; prevent the default empty popup.
-        if (this._clickGesture && typeof this.remove_action === 'function') {
-            try {
-                this.remove_action(this._clickGesture);
-            } catch (error) {}
-            this._clickGesture = null;
-        }
-        this.connect('destroy', () => {
-            this._destroyed = true;
-            this._globalMenu = null;
-        });
-        this.connect('scroll-event', (_actor, event) => {
-            return this._globalMenu?.handlePanelScroll?.(event) ?? Clutter.EVENT_PROPAGATE;
-        });
-    }
-
-    setReadings(readings) {
-        if (this._destroyed)
-            return;
-        if (this._panelView !== 'metrics') {
-            this._applySegments([]);
-            return;
-        }
-        this._applySegments(buildMetricPillSegments(readings, MAX_SELECTED_SENSORS));
-    }
-
-    _applySegments(segments) {
-        this._segments = segments;
-
-        for (let i = 0; i < this._segmentSlots.length; i++) {
-            const slot = this._segmentSlots[i];
-            const seg = segments[i] || null;
-            const nextLabel = seg ? seg.label : '';
-            const nextValue = seg ? seg.valueText : '';
-
-            if ((slot.label.get_text?.() ?? slot.label.text) !== nextLabel)
-                slot.label.set_text(nextLabel);
-            if ((slot.value.get_text?.() ?? slot.value.text) !== nextValue)
-                slot.value.set_text(nextValue);
-
-            const slotVisible = Boolean(seg);
-            slot.box.visible = slotVisible;
-            if (slotVisible)
-                slot.box.show?.();
-            else
-                slot.box.hide?.();
-
-            if (slot.divider) {
-                slot.divider.visible = slotVisible;
-                if (slotVisible)
-                    slot.divider.show?.();
-                else
-                    slot.divider.hide?.();
-            }
-        }
-
-        const summary = segments.map(s => s.text).join(' · ');
-        this.accessible_name = summary;
-        this._pill.accessible_name = summary;
-        this._syncVisibility();
-    }
-
-    _syncVisibility() {
-        const shouldShow = this._panelView === 'metrics' && this._segments.length > 0;
-        this._pill.visible = shouldShow;
-        if (shouldShow)
-            this._pill.show?.();
-        else
-            this._pill.hide?.();
-
-        if (this.container && this.container !== this) {
-            this.container.visible = shouldShow;
-            if (shouldShow)
-                this.container.show?.();
-            else
-                this.container.hide?.();
-        }
-
-        this.visible = shouldShow;
-        if (shouldShow)
-            this.show?.();
-        else
-            this.hide?.();
-    }
-
-    setPanelView(view) {
-        if (this._destroyed)
-            return;
-        this._panelView = view;
-        if (view !== 'metrics') {
-            this._applySegments([]);
-            return;
-        }
-        this._syncVisibility();
-    }
-});
-
 // ── Persistent Pooled Menu Button ───────────────────────────────────────────
 //
 // Reusable top panel menu button slot. Kept permanently allocated in Main.panel._leftBox
@@ -2793,6 +2621,10 @@ class FUHGlobeGlobalMenu {
         this._systemMetricsIndicator = null;
         this._metricsProvider = new SystemMetricsProvider();
         this._metricsSensorsSettingsId = 0;
+        this._metricsPlacementSettingsId = 0;
+        this._metricsMaxSensorsSettingsId = 0;
+        this._isMetricsPopoverOpen = false;
+        this._latestCatalogDescriptors = null;
 
         // Monotonically increasing counter for unique status area names
         this._nextId = 0;
@@ -2850,10 +2682,33 @@ class FUHGlobeGlobalMenu {
                 if (!enabled && this._panelView !== 'menu')
                     this.setPanelView('menu');
             });
-            this._metricsSensorsSettingsId = this._settings.connect('changed::system-metric-sensors', () => {
-                if (this._panelView === 'metrics')
-                    this._startMetricsProvider();
-            });
+            if (this._hasSettingsKey('system-metric-sensors')) {
+                this._metricsSensorsSettingsId = this._settings.connect('changed::system-metric-sensors', () => {
+                    if (this._destroyed)
+                        return;
+                    const selected = this._getConfiguredMetricSensors();
+                    this._systemMetricsIndicator?.setSelectedSensorIds?.(selected);
+                    this._syncMetricsProviderConfig();
+                });
+            }
+            if (this._hasSettingsKey('metrics-panel-placement')) {
+                this._metricsPlacementSettingsId = this._settings.connect('changed::metrics-panel-placement', () => {
+                    if (this._destroyed)
+                        return;
+                    this._applyMetricsPlacement();
+                });
+            }
+            if (this._hasSettingsKey('metrics-max-sensors')) {
+                this._metricsMaxSensorsSettingsId = this._settings.connect('changed::metrics-max-sensors', () => {
+                    if (this._destroyed)
+                        return;
+                    const maxSensors = this._getMetricsMaxSensors();
+                    this._systemMetricsIndicator?.setMaxSensors?.(maxSensors);
+                    const selected = this._getConfiguredMetricSensors();
+                    this._systemMetricsIndicator?.setSelectedSensorIds?.(selected);
+                    this._syncMetricsProviderConfig();
+                });
+            }
             this._panelModeBehaviorSettingsId = 0;
             this._taskIndicatorEnableSettingsId = 0;
             try {
@@ -2953,19 +2808,7 @@ class FUHGlobeGlobalMenu {
         this._appMenuButton.setPanelView('menu');
         this._terminalTaskSource?.setActive?.(this._shouldTrackTerminalTasks());
 
-        this._systemMetricsIndicator = new SystemMetricsIndicator(this);
-        const leftChildren = Main.panel?._leftBox?.get_children?.() ?? [];
-        try {
-            Main.panel.addToStatusArea(
-                'fuhgawz-system-metrics',
-                this._systemMetricsIndicator,
-                leftChildren.length,
-                'left'
-            );
-        } catch (error) {
-            console.error(`FUHGlobe: Failed to register system metrics indicator: ${error}`);
-        }
-        this._systemMetricsIndicator.setPanelView('menu');
+        this._applyMetricsPlacement();
     }
 
     handlePanelScroll(event) {
@@ -3032,7 +2875,10 @@ class FUHGlobeGlobalMenu {
             return Clutter.EVENT_STOP;
         this._lastPanelScrollAt = now;
 
-        const nextMode = nextPanelMode(this._panelView, step);
+        const activeModes = getActivePanelModes({
+            excludeMetrics: this._getMetricsPlacement() === 'right-dock',
+        });
+        const nextMode = nextPanelMode(this._panelView, step, activeModes);
         this.setPanelView(nextMode);
         return Clutter.EVENT_STOP;
     }
@@ -3073,6 +2919,8 @@ class FUHGlobeGlobalMenu {
     setPanelView(view) {
         if (this._destroyed || !PANEL_MODES.includes(view) || this._panelView === view)
             return;
+        if (view === 'metrics' && this._getMetricsPlacement() === 'right-dock')
+            return;
         this._closeMenuPopups();
         this._panelView = view;
         if (view === 'menu') {
@@ -3090,45 +2938,221 @@ class FUHGlobeGlobalMenu {
         }
         this._terminalTaskSource?.setActive?.(this._shouldTrackTerminalTasks());
 
-        if (view === 'metrics') {
-            this._startMetricsProvider();
+        if (this._shouldRunMetricsProvider()) {
+            const isActive = typeof this._metricsProvider?.isActive === 'function'
+                ? this._metricsProvider.isActive()
+                : Boolean(this._metricsProvider?._active);
+            if (!isActive)
+                this._startMetricsProvider();
         } else {
             this._metricsProvider?.stop?.();
         }
     }
 
-    _getConfiguredMetricSensors() {
+    _hasSettingsKey(key) {
+        if (!this._settings)
+            return false;
         try {
-            const schema = this._settings?.settings_schema;
-            if (schema && typeof schema.has_key === 'function' && !schema.has_key('system-metric-sensors'))
-                return Array.from(DEFAULT_METRIC_SENSOR_IDS);
-            const sensors = this._settings?.get_strv?.('system-metric-sensors');
-            return normalizeSelectedSensorIds(sensors);
+            const schema = this._settings.settings_schema;
+            return !schema || typeof schema.has_key !== 'function' || schema.has_key(key);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    _getMetricsPlacement() {
+        try {
+            if (this._settings && this._hasSettingsKey('metrics-panel-placement')) {
+                const val = this._settings.get_string('metrics-panel-placement');
+                if (val === 'left-mode' || val === 'right-dock')
+                    return val;
+            }
         } catch (e) {}
-        return Array.from(DEFAULT_METRIC_SENSOR_IDS);
+        return 'left-mode';
+    }
+
+    _getMetricsMaxSensors() {
+        try {
+            if (this._settings && this._hasSettingsKey('metrics-max-sensors')) {
+                const raw = this._settings.get_int('metrics-max-sensors');
+                if (Number.isFinite(raw))
+                    return Math.max(1, Math.min(MAX_CONFIGURABLE_SENSORS, Math.trunc(raw)));
+            }
+        } catch (e) {}
+        return MAX_SELECTED_SENSORS;
+    }
+
+    _shouldRunMetricsProvider() {
+        if (this._destroyed || !this._systemMetricsIndicator)
+            return false;
+        if (this._getMetricsPlacement() === 'right-dock')
+            return true;
+        return this._panelView === 'metrics';
+    }
+
+    _getConfiguredMetricSensors(availableIds = null) {
+        const maxSensors = this._getMetricsMaxSensors();
+        try {
+            if (this._settings && this._hasSettingsKey('system-metric-sensors')) {
+                const sensors = this._settings.get_strv('system-metric-sensors');
+                return normalizeSelectedSensorIds(sensors, availableIds, { maxSensors });
+            }
+        } catch (e) {}
+        return normalizeSelectedSensorIds(DEFAULT_METRIC_SENSOR_IDS, availableIds, { maxSensors });
+    }
+
+    _handleMetricPinToggle(sensorId) {
+        if (this._destroyed)
+            return null;
+        const maxSensors = this._getMetricsMaxSensors();
+        const available = Array.isArray(this._latestCatalogDescriptors) && this._latestCatalogDescriptors.length > 0
+            ? this._latestCatalogDescriptors
+            : null;
+        const current = this._getConfiguredMetricSensors(available);
+        const result = togglePinnedSensor(current, sensorId, maxSensors);
+        if (result.changed && this._settings && this._hasSettingsKey('system-metric-sensors')) {
+            try {
+                this._settings.set_strv('system-metric-sensors', result.ids);
+            } catch (e) {}
+        }
+        return result;
+    }
+
+    _applyMetricsPlacement() {
+        if (this._destroyed)
+            return;
+        const placement = this._getMetricsPlacement();
+        if (placement === 'right-dock' && this._panelView === 'metrics')
+            this.setPanelView('menu');
+        this._mountMetricsIndicator();
+    }
+
+    _mountMetricsIndicator() {
+        this._isMetricsPopoverOpen = false;
+        if (this._systemMetricsIndicator) {
+            try { this._systemMetricsIndicator.closePopover?.(); } catch (e) {}
+        }
+        try { this._metricsProvider?.stop?.(); } catch (e) {}
+
+        if (this._systemMetricsIndicator) {
+            if (Main?.panel?.statusArea?.['fuhgawz-system-metrics'] === this._systemMetricsIndicator) {
+                try { delete Main.panel.statusArea['fuhgawz-system-metrics']; } catch (e) {}
+            }
+            try { this._systemMetricsIndicator.destroy(); } catch (e) {}
+            this._systemMetricsIndicator = null;
+        }
+
+        if (this._destroyed)
+            return;
+
+        const placement = this._getMetricsPlacement();
+        const maxSensors = this._getMetricsMaxSensors();
+        const selectedSensorIds = this._getConfiguredMetricSensors();
+
+        const indicator = new SystemMetricsIndicator(this, {
+            placement,
+            maxSensors,
+            selectedSensorIds,
+            onPopoverOpenChanged: isOpen => {
+                if (this._destroyed)
+                    return;
+                this._isMetricsPopoverOpen = Boolean(isOpen);
+                this._metricsProvider?.setSampleAll?.(this._isMetricsPopoverOpen);
+            },
+            onTogglePin: sensorId => this._handleMetricPinToggle(sensorId),
+            onRefresh: () => {
+                if (this._destroyed)
+                    return;
+                this._metricsProvider?.rescan?.();
+            },
+            onOpenPreferences: () => {
+                if (this._destroyed)
+                    return;
+                try {
+                    this._extension?.openPreferences?.();
+                } catch (e) {}
+            },
+        });
+        this._systemMetricsIndicator = indicator;
+
+        try {
+            if (Main?.panel?.statusArea?.['fuhgawz-system-metrics'])
+                delete Main.panel.statusArea['fuhgawz-system-metrics'];
+            if (placement === 'right-dock') {
+                Main.panel.addToStatusArea('fuhgawz-system-metrics', indicator, 0, 'right');
+            } else {
+                const leftChildren = Main.panel?._leftBox?.get_children?.() ?? [];
+                Main.panel.addToStatusArea(
+                    'fuhgawz-system-metrics',
+                    indicator,
+                    leftChildren.length,
+                    'left'
+                );
+            }
+        } catch (error) {
+            console.error(`FUHGlobe: Failed to register system metrics indicator: ${error}`);
+        }
+        indicator.setPanelView(this._panelView);
+
+        if (this._shouldRunMetricsProvider())
+            this._startMetricsProvider();
+    }
+
+    _syncMetricsProviderConfig() {
+        if (this._destroyed || !this._metricsProvider || !this._systemMetricsIndicator)
+            return;
+        if (!this._shouldRunMetricsProvider())
+            return;
+
+        const maxSensors = this._getMetricsMaxSensors();
+        const selected = this._getConfiguredMetricSensors();
+        const isActive = typeof this._metricsProvider.isActive === 'function'
+            ? this._metricsProvider.isActive()
+            : Boolean(this._metricsProvider._active);
+        if (isActive && typeof this._metricsProvider.updateConfig === 'function') {
+            this._metricsProvider.updateConfig(selected, { maxSensors });
+        } else {
+            this._startMetricsProvider();
+        }
     }
 
     _startMetricsProvider() {
         if (this._destroyed || !this._metricsProvider || !this._systemMetricsIndicator)
             return;
+        const maxSensors = this._getMetricsMaxSensors();
         const selected = this._getConfiguredMetricSensors();
         let callbackCount = 0;
         let receivedReading = false;
         let loggedUnavailable = false;
 
-        this._metricsProvider.start(selected, readings => {
-            if (this._destroyed || this._panelView !== 'metrics' || !this._systemMetricsIndicator)
-                return;
-            callbackCount++;
-            this._systemMetricsIndicator.setReadings(readings);
-            if (Array.isArray(readings) && readings.length > 0) {
-                receivedReading = true;
-                loggedUnavailable = false;
-            } else if ((receivedReading || callbackCount > 1) && !loggedUnavailable) {
-                loggedUnavailable = true;
-                console.warn('FUHGlobe: System metrics unavailable: no readable sensors');
+        this._metricsProvider.start(
+            selected,
+            readings => {
+                if (this._destroyed || !this._shouldRunMetricsProvider() || !this._systemMetricsIndicator)
+                    return;
+                callbackCount++;
+                this._systemMetricsIndicator.setReadings(readings);
+                if (Array.isArray(readings) && readings.length > 0) {
+                    receivedReading = true;
+                    loggedUnavailable = false;
+                } else if ((receivedReading || callbackCount > 1) && !loggedUnavailable) {
+                    loggedUnavailable = true;
+                    console.warn('FUHGlobe: System metrics unavailable: no readable sensors');
+                }
+            },
+            {
+                maxSensors,
+                onAllReadings: (allReadings, descriptors) => {
+                    if (this._destroyed || !this._shouldRunMetricsProvider() || !this._systemMetricsIndicator)
+                        return;
+                    this._latestCatalogDescriptors = Array.isArray(descriptors) ? descriptors.slice() : [];
+                    this._systemMetricsIndicator.setCatalogReadings?.(descriptors, allReadings);
+                },
             }
-        });
+        );
+
+        if (this._isMetricsPopoverOpen)
+            this._metricsProvider.setSampleAll?.(true);
     }
 
     _closeMenuPopups() {
@@ -4227,20 +4251,31 @@ class FUHGlobeGlobalMenu {
             try { delete Main.panel.statusArea['fuhgawz-task-indicator']; } catch (e) {}
         }
 
-        if (this._metricsProvider) {
-            try { this._metricsProvider.destroy(); } catch (e) {}
-            this._metricsProvider = null;
-        }
+        this._isMetricsPopoverOpen = false;
+        this._latestCatalogDescriptors = null;
         if (this._settings && this._metricsSensorsSettingsId) {
             try { this._settings.disconnect(this._metricsSensorsSettingsId); } catch (e) {}
             this._metricsSensorsSettingsId = 0;
         }
+        if (this._settings && this._metricsPlacementSettingsId) {
+            try { this._settings.disconnect(this._metricsPlacementSettingsId); } catch (e) {}
+            this._metricsPlacementSettingsId = 0;
+        }
+        if (this._settings && this._metricsMaxSensorsSettingsId) {
+            try { this._settings.disconnect(this._metricsMaxSensorsSettingsId); } catch (e) {}
+            this._metricsMaxSensorsSettingsId = 0;
+        }
         if (this._systemMetricsIndicator) {
+            try { this._systemMetricsIndicator.closePopover?.(); } catch (e) {}
             if (Main?.panel?.statusArea?.['fuhgawz-system-metrics'] === this._systemMetricsIndicator) {
                 try { delete Main.panel.statusArea['fuhgawz-system-metrics']; } catch (e) {}
             }
             try { this._systemMetricsIndicator.destroy(); } catch (e) {}
             this._systemMetricsIndicator = null;
+        }
+        if (this._metricsProvider) {
+            try { this._metricsProvider.destroy(); } catch (e) {}
+            this._metricsProvider = null;
         }
 
         if (this._appMenuButton) {

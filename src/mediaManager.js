@@ -804,6 +804,14 @@ export const MediaManager = GObject.registerClass(
             return this._recentTracks.map(track => ({ ...track }));
         }
 
+        clearRecentTracks() {
+            if (this._destroyed)
+                return;
+            this._recentTracks = [];
+            this._saveRecentTracks();
+            this.emit('recent-updated', []);
+        }
+
         getPlaybackStatus() {
             return this._playbackStatus;
         }

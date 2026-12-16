@@ -42,7 +42,42 @@ const PULSE_INTERVAL_MS = 30; // ~33 FPS smooth indeterminate pulse
 const PULSE_STEP = 0.03;
 
 /**
- * Helper to construct a rounded rectangle hairline path in Cairo.
+ * Clamps a raw progress ratio cleanly into [0, 1].
+ * @param {number} progress
+ * @returns {number}
+ */
+export function clampProgressRatio(progress) {
+    if (progress === null || progress === undefined || typeof progress === 'boolean')
+        return 0;
+    const val = Number(progress);
+    if (!Number.isFinite(val) || val <= 0)
+        return 0;
+    return Math.min(1, val);
+}
+
+/**
+ * Computes the clamped pixel width for a Style B task capsule internal fill.
+ * Returns 0 for indeterminate or invalid inputs and clamps determinate progress to [0, totalWidth].
+ *
+ * @param {number} totalWidth
+ * @param {number} progress
+ * @param {boolean} [indeterminate=false]
+ * @returns {number}
+ */
+export function computeCapsuleFillWidth(totalWidth, progress, indeterminate = false) {
+    if (indeterminate)
+        return 0;
+    const width = Number(totalWidth);
+    if (!Number.isFinite(width) || width <= 0)
+        return 0;
+    const ratio = clampProgressRatio(progress);
+    if (ratio <= 0)
+        return 0;
+    return Math.min(width, Math.max(0, width * ratio));
+}
+
+/**
+ * Helper to construct a rounded rectangle path in Cairo.
  * Clamps radius to half dimensions so small widths/heights do not distort.
  */
 function drawRoundedHairline(cr, x, y, w, h, r) {
@@ -51,7 +86,7 @@ function drawRoundedHairline(cr, x, y, w, h, r) {
     cr.newSubPath();
     cr.arc(x + w - clampedR, y + clampedR, clampedR, -Math.PI / 2, 0);
     cr.arc(x + w - clampedR, y + h - clampedR, clampedR, 0, Math.PI / 2);
-    cr.arc(x + clampedR, y + h - clampedR, clampedR, Math.PI, Math.PI);
+    cr.arc(x + clampedR, y + h - clampedR, clampedR, Math.PI / 2, Math.PI);
     cr.arc(x + clampedR, y + clampedR, clampedR, Math.PI, 3 * Math.PI / 2);
     cr.closePath();
 }
@@ -64,6 +99,7 @@ class BaseProgressBarLogic {
         this._progress = 0.0;
         this._indeterminate = false;
         this._completed = false;
+        this._variant = params.variant === 'capsule' ? 'capsule' : 'hairline';
         this._pulseOffset = 0.0;
         this._pulseTimerId = 0;
         this._destroyed = false;
@@ -108,6 +144,55 @@ class BaseProgressBarLogic {
 
     set completed(value) {
         this.setCompleted(value);
+    }
+
+    getVariant() {
+        return this._variant || 'hairline';
+    }
+
+    setVariant(variant) {
+        if (this._destroyed) return;
+        const next = variant === 'capsule' ? 'capsule' : 'hairline';
+        if (this._variant === next) return;
+
+        this._variant = next;
+        if (next === 'capsule') {
+            this._stopPulseAnimation();
+            if (typeof this.add_style_class_name === 'function')
+                this.add_style_class_name('capsule');
+            if (Clutter) {
+                this.x_expand = true;
+                this.y_expand = true;
+                if (Clutter.ActorAlign?.FILL !== undefined) {
+                    this.x_align = Clutter.ActorAlign.FILL;
+                    this.y_align = Clutter.ActorAlign.FILL;
+                }
+                if (typeof this.set_height === 'function')
+                    this.set_height(-1);
+                else
+                    this.height = -1;
+            }
+        } else {
+            if (typeof this.remove_style_class_name === 'function')
+                this.remove_style_class_name('capsule');
+            if (Clutter) {
+                this.x_expand = true;
+                this.y_expand = false;
+                if (Clutter.ActorAlign?.FILL !== undefined)
+                    this.x_align = Clutter.ActorAlign.FILL;
+                if (Clutter.ActorAlign?.END !== undefined)
+                    this.y_align = Clutter.ActorAlign.END;
+                if (typeof this.set_height === 'function')
+                    this.set_height(BAR_HEIGHT);
+                else
+                    this.height = BAR_HEIGHT;
+            }
+            if (this._indeterminate)
+                this._startPulseAnimation();
+        }
+        if (typeof this.queue_relayout === 'function')
+            this.queue_relayout();
+        this.queue_repaint();
     }
 
     /**
@@ -166,7 +251,7 @@ class BaseProgressBarLogic {
     }
 
     _startPulseAnimation() {
-        if (this._pulseTimerId || this._destroyed) return;
+        if (this._pulseTimerId || this._destroyed || this._variant === 'capsule') return;
         this._pulseOffset = 0.0;
         this._pulseTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PULSE_INTERVAL_MS, () => {
             if (!this._indeterminate || this._destroyed) {
@@ -236,6 +321,11 @@ class BaseProgressBarLogic {
         cr.paint();
         cr.restore();
 
+        if (this._variant === 'capsule') {
+            this._paintCapsuleCairo(cr, width, height);
+            return;
+        }
+
         const y = Math.max(0, height - BAR_HEIGHT);
         const r = this._completed ? SUCCESS_R : ACCENT_R;
         const g = this._completed ? SUCCESS_G : ACCENT_G;
@@ -273,6 +363,27 @@ class BaseProgressBarLogic {
                 cr.fill();
             }
         }
+    }
+
+    _paintCapsuleCairo(cr, width, height) {
+        const radius = height / 2;
+        cr.save();
+        drawRoundedHairline(cr, 0, 0, width, height, radius);
+        cr.clip();
+
+        if (this._completed) {
+            cr.setSourceRGBA(SUCCESS_R, SUCCESS_G, SUCCESS_B, 0.18);
+            cr.paint();
+        } else {
+            const fillWidth = computeCapsuleFillWidth(width, this._progress, this._indeterminate);
+            if (fillWidth > 0) {
+                cr.setSourceRGBA(1.0, 1.0, 1.0, 0.14);
+                cr.rectangle(0, 0, fillWidth, height);
+                cr.fill();
+            }
+        }
+
+        cr.restore();
     }
 
     _cleanup() {
@@ -323,16 +434,31 @@ if (hasStDrawingArea) {
         },
         class TaskProgressBar extends St.DrawingArea {
             _init(params = {}) {
-                const { progress, indeterminate, completed, ...actorParams } = params;
+                const { progress, indeterminate, completed, variant, ...actorParams } = params;
+                const isCapsule = variant === 'capsule';
                 const cleanParams = { ...actorParams };
                 if (Clutter) {
                     if (!('reactive' in cleanParams)) cleanParams.reactive = false;
-                    if (!('style_class' in cleanParams)) cleanParams.style_class = 'fuhgawz-task-progress-bar';
-                    if (!('x_expand' in cleanParams)) cleanParams.x_expand = true;
-                    if (!('y_align' in cleanParams)) {
-                        cleanParams.y_align = Clutter.ActorAlign?.END ?? 3;
+                    if (!('style_class' in cleanParams)) {
+                        cleanParams.style_class = isCapsule
+                            ? 'fuhgawz-task-progress-bar capsule'
+                            : 'fuhgawz-task-progress-bar';
                     }
-                    if (!('height' in cleanParams)) cleanParams.height = BAR_HEIGHT;
+                    if (!('x_expand' in cleanParams)) cleanParams.x_expand = true;
+                    if (isCapsule) {
+                        if (!('y_expand' in cleanParams)) cleanParams.y_expand = true;
+                        if (!('x_align' in cleanParams)) {
+                            cleanParams.x_align = Clutter.ActorAlign?.FILL ?? 0;
+                        }
+                        if (!('y_align' in cleanParams)) {
+                            cleanParams.y_align = Clutter.ActorAlign?.FILL ?? 0;
+                        }
+                    } else {
+                        if (!('y_align' in cleanParams)) {
+                            cleanParams.y_align = Clutter.ActorAlign?.END ?? 3;
+                        }
+                        if (!('height' in cleanParams)) cleanParams.height = BAR_HEIGHT;
+                    }
                 }
                 super._init(cleanParams);
                 this._initLogic(params);
@@ -343,6 +469,8 @@ if (hasStDrawingArea) {
             }
 
             vfunc_get_preferred_height(_forWidth) {
+                if (this._variant === 'capsule')
+                    return [0, 0];
                 return [BAR_HEIGHT, BAR_HEIGHT];
             }
 
@@ -393,10 +521,29 @@ if (hasStDrawingArea) {
         class TaskProgressBar extends GObject.Object {
             _init(params = {}) {
                 super._init();
-                this.height = params.height ?? BAR_HEIGHT;
+                const isCapsule = params.variant === 'capsule';
+                this.style_class = isCapsule
+                    ? 'fuhgawz-task-progress-bar capsule'
+                    : 'fuhgawz-task-progress-bar';
+                this._styleClasses = new Set(this.style_class.split(/\s+/).filter(Boolean));
+                this.height = params.height ?? (isCapsule ? -1 : BAR_HEIGHT);
                 this.width = params.width ?? 0;
                 this.visible = params.visible ?? true;
                 this._initLogic(params);
+            }
+
+            add_style_class_name(name) {
+                this._styleClasses.add(name);
+                this.style_class = Array.from(this._styleClasses).join(' ');
+            }
+
+            remove_style_class_name(name) {
+                this._styleClasses.delete(name);
+                this.style_class = Array.from(this._styleClasses).join(' ');
+            }
+
+            has_style_class_name(name) {
+                return this._styleClasses.has(name);
             }
 
             show() {
@@ -424,6 +571,8 @@ if (hasStDrawingArea) {
     };
 
     TaskProgressBarClass.prototype.vfunc_get_preferred_height = function() {
+        if (this._variant === 'capsule')
+            return [0, 0];
         return [BAR_HEIGHT, BAR_HEIGHT];
     };
 

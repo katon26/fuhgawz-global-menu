@@ -60,6 +60,14 @@ try {
     PanelMenu = null;
 }
 
+let Shell = null;
+try {
+    const mod = await import('gi://Shell');
+    Shell = mod.default ?? mod;
+} catch (e) {
+    Shell = null;
+}
+
 const hasClutterContext = typeof global !== 'undefined' && Boolean(global.stage);
 const hasStWidget = Boolean(St?.Widget && hasClutterContext);
 
@@ -315,6 +323,10 @@ class FallbackPopupMenu {
         this.items = [];
     }
 
+    isEmpty() {
+        return this.items.length === 0;
+    }
+
     open() {
         this.isOpen = true;
         this.actor.visible = true;
@@ -325,6 +337,14 @@ class FallbackPopupMenu {
         this.isOpen = false;
         this.actor.visible = false;
         this._emit('open-state-changed', false);
+    }
+
+    toggle() {
+        if (this.isOpen) {
+            this.close();
+        } else {
+            this.open();
+        }
     }
 
     destroy() {
@@ -364,11 +384,15 @@ class BaseIndicatorLogic {
         this._autoHideTimerId = 0;
         this._cardDwellTimerId = 0;
         this._leaveGraceTimerId = 0;
+        this._activityDotTimerId = 0;
+        this._activityDotDimmed = false;
         this._staggerTimerIds = [];
         this._isPinned = false;
         this._hideNaturalWidth = 0;
         this._menuKeyId = 0;
         this._interfaceSettings = options.interfaceSettings ?? null;
+        this._interfaceSettingsSignalId = 0;
+        this._bindInterfaceSettings();
         this._cardDwellMs = options.cardDwellMs ?? CARD_DWELL_MS;
         this._leaveGraceMs = (options.leaveGraceMs !== undefined) ? options.leaveGraceMs : (this._settings ? LEAVE_GRACE_MS : 0);
         this._destroyed = false;
@@ -393,6 +417,7 @@ class BaseIndicatorLogic {
         this._panelViewManaged = false;
         this._panelModeBehavior = 'strict';
         this._isEmptyModePlaceholder = false;
+        this._openIdlePopoverMode = null;
         this._registeredStatusAreaPanel = null;
         this._menuZonePresentation = 'full';
         this._isHidden = false;
@@ -407,9 +432,12 @@ class BaseIndicatorLogic {
         if (this._box) this._box.clip_to_allocation = true;
 
         this._tmSignalIds = [];
+        this._tmRecentClearedSignalId = 0;
         this._settingsSignalIds = [];
         this._menuOpenStateId = 0;
         this._appMenuSignalIds = [];
+        this._mediaRecentSignalId = 0;
+        this._origMenuToggle = null;
         this._origAppMenuToggle = null;
         this._childClickInProgress = false;
 
@@ -440,6 +468,7 @@ class BaseIndicatorLogic {
             this._menuOpenStateId = this.menu.connect('open-state-changed', (m, isOpen) => {
                 this._isDropdownOpen = isOpen;
                 if (!isOpen) {
+                    this._openIdlePopoverMode = null;
                     this._isPinned = false;
                     this._clearStaggerTimers();
                     if (this._menuKeyId && this.menu?.actor && typeof this.menu.actor.disconnect === 'function') {
@@ -451,12 +480,22 @@ class BaseIndicatorLogic {
                         this._pinChipWidth(false);
                         this.setExpanded(false);
                     }
+                    if (!this.menu?.actor?.visible) {
+                        this.menu?.removeAll?.();
+                    }
                 }
                 this._updateUiComponents();
                 if (typeof this.emit === 'function') {
                     this.emit('dropdown-toggled', isOpen);
                 }
             });
+        }
+
+        if (this.menu && !this._origMenuToggle && typeof this.menu.toggle === 'function') {
+            this._origMenuToggle = this.menu.toggle;
+            this.menu.toggle = () => {
+                this._handleMenuToggle();
+            };
         }
 
         // Initialize settings
@@ -586,6 +625,16 @@ class BaseIndicatorLogic {
 
                 this._tmSignalIds.push(aId, uId, cId, rId);
 
+                try {
+                    const rtClearedId = this._taskManager.connect('recent-tasks-cleared', () => {
+                        if (this._destroyed) return;
+                        if (this._isDropdownOpen && this._openIdlePopoverMode === 'tasks' && this.getIdlePopoverMode() === 'tasks') {
+                            this._buildDropdownMenu();
+                        }
+                    });
+                    if (rtClearedId) this._tmRecentClearedSignalId = rtClearedId;
+                } catch (e) {}
+
                 // Ingest active task if already present
                 const initialTasks = this._taskManager.getAllActiveTasks?.() ?? [];
                 if (initialTasks.length > 0) {
@@ -649,6 +698,17 @@ class BaseIndicatorLogic {
         } catch (error) {
             this._mediaSignalIds = [];
         }
+
+        try {
+            const recentMediaId = manager.connect('recent-updated', () => {
+                if (this._destroyed) return;
+                if (this._isDropdownOpen && this._openIdlePopoverMode === 'mpris' && this.getIdlePopoverMode() === 'mpris') {
+                    this._buildDropdownMenu();
+                }
+            });
+            if (recentMediaId)
+                this._mediaRecentSignalId = recentMediaId;
+        } catch (error) {}
 
         if (!this._mediaCard) {
             try {
@@ -749,8 +809,16 @@ class BaseIndicatorLogic {
     }
 
     _handleIndicatorButtonPress(event) {
-        if (this._isEmptyModePlaceholder)
+        if (this._isEmptyModePlaceholder) {
+            let button = 1;
+            try { button = event?.get_button?.() ?? event?.button ?? 1; } catch (e) {}
+            const primaryButton = Clutter?.BUTTON_PRIMARY ?? 1;
+            if (this.getIdlePopoverMode() !== null && button === primaryButton) {
+                this.handleHideReturnClick();
+                this.toggleDropdown();
+            }
             return Clutter ? Clutter.EVENT_STOP : true;
+        }
         this.handleHideReturnClick();
         const source = event?.get_source ? event.get_source() : (event?.target || null);
         if (this.isDescendantOf(source, this._sliderToggleWidget) || this.isDescendantOf(source, this._actionButton))
@@ -803,8 +871,16 @@ class BaseIndicatorLogic {
     }
 
     _handleIndicatorTouchEvent(event) {
-        if (this._isEmptyModePlaceholder)
+        if (this._isEmptyModePlaceholder) {
+            const eventType = typeof event?.type === 'function' ? event.type() : event?.type;
+            if (eventType === Clutter?.EventType?.TOUCH_END || eventType === 11) {
+                if (this.getIdlePopoverMode() !== null) {
+                    this.handleHideReturnClick();
+                    this.toggleDropdown();
+                }
+            }
             return Clutter ? Clutter.EVENT_STOP : true;
+        }
         const eventType = typeof event?.type === 'function' ? event.type() : event?.type;
         const source = event?.get_source ? event.get_source() : (event?.target || null);
         if (this._mediaChipUsesButton && this.isDescendantOf(source, this._mediaChip))
@@ -976,6 +1052,22 @@ class BaseIndicatorLogic {
         return null;
     }
 
+    /**
+     * Returns which idle history popover should open for the current empty pill,
+     * or `null` when active content is shown or the underlying feature is disabled.
+     *
+     * @returns {'tasks'|'mpris'|null}
+     */
+    getIdlePopoverMode() {
+        if (this._destroyed || !this._isEmptyModePlaceholder)
+            return null;
+        if (this._panelView === 'tasks' && this._enabled)
+            return 'tasks';
+        if (this._panelView === 'mpris' && this._readMediaSetting('enable-media-indicator', true))
+            return 'mpris';
+        return null;
+    }
+
     setPlacement(placement) {
         if (this._destroyed) return;
         if (!['unified', 'standalone'].includes(placement)) return;
@@ -1096,24 +1188,30 @@ class BaseIndicatorLogic {
                 this._appMenuButton._progressBar = null;
             }
 
-            // 3. Attach progress bar directly to this indicator
+            // 3. Configure Style B capsule progress backdrop in standalone mode
             if (this._progressBar) {
+                this._progressBar.setVariant?.('capsule');
+                const desiredParent = (hasStWidget && this._taskCapsule && typeof this._taskCapsule.insert_child_at_index === 'function')
+                    ? this._taskCapsule
+                    : this;
                 const curPbParent = (typeof this._progressBar.get_parent === 'function')
                     ? this._progressBar.get_parent()
                     : this._progressBar._parent;
-                if (curPbParent !== this) {
+                if (curPbParent !== desiredParent) {
                     if (curPbParent && typeof curPbParent.remove_child === 'function') {
                         try { curPbParent.remove_child(this._progressBar); } catch (e) {}
                     }
-                    const myChildren = (typeof this.get_children === 'function')
-                        ? this.get_children()
-                        : (this.children || []);
-                    if (!myChildren.includes(this._progressBar)) {
-                        if (typeof this.add_child === 'function') {
+                    if (desiredParent === this._taskCapsule) {
+                        this._taskCapsule.insert_child_at_index(this._progressBar, 0);
+                    } else {
+                        const myChildren = (typeof this.get_children === 'function')
+                            ? this.get_children()
+                            : (this.children || []);
+                        if (!myChildren.includes(this._progressBar) && typeof this.add_child === 'function') {
                             this.add_child(this._progressBar);
                         }
                     }
-                    this._progressBar._parent = this;
+                    this._progressBar._parent = desiredParent;
                 }
             }
 
@@ -1227,13 +1325,15 @@ class BaseIndicatorLogic {
                 }
             }
 
-            // 2. Unparent progress bar from this indicator if it was attached here
+            // 2. Unparent progress bar from capsule or indicator and restore hairline variant
             if (this._progressBar) {
+                this._progressBar.setVariant?.('hairline');
                 const curPbParent = (typeof this._progressBar.get_parent === 'function')
                     ? this._progressBar.get_parent()
                     : this._progressBar._parent;
-                if (curPbParent === this && typeof this.remove_child === 'function') {
-                    try { this.remove_child(this._progressBar); } catch (e) {}
+                if ((curPbParent === this || (this._taskCapsule && curPbParent === this._taskCapsule)) &&
+                    typeof curPbParent.remove_child === 'function') {
+                    try { curPbParent.remove_child(this._progressBar); } catch (e) {}
                     this._progressBar._parent = null;
                 }
             }
@@ -1500,6 +1600,129 @@ class BaseIndicatorLogic {
             return `${percentStr} · ${cleanEta}`;
         }
         return `${percentStr}`;
+    }
+
+    /**
+     * Formats the concise label shown inside the standalone Style B task capsule.
+     *
+     * @param {object} task
+     * @param {string} [appLabel]
+     * @returns {string}
+     */
+    _formatStandaloneLabel(task, appLabel = null) {
+        if (!task)
+            return this._isCompleted ? 'Done' : '';
+        if (this._isCompleted || task.state === 'completed')
+            return 'Done';
+
+        if (task.source === 'terminal' && task.title)
+            return String(task.title).trim();
+
+        if (task.fileName && String(task.fileName).trim())
+            return String(task.fileName).trim();
+
+        const effectiveAppLabel = appLabel || task.appLabel || this.getAppLabel?.() || '';
+        if (task.indeterminate) {
+            const sanitizedText = this._sanitizeLabel(effectiveAppLabel, task.title, task.summary);
+            return sanitizedText || String(task.title || task.summary || 'In progress').trim();
+        }
+
+        const rawTitle = String(task.title || '').trim();
+        const rawSummary = String(task.summary || '').trim();
+        const appName = String(effectiveAppLabel || '').trim().toLowerCase();
+        if (rawTitle) {
+            if (rawSummary && appName && rawTitle.toLowerCase() === appName)
+                return rawSummary;
+            return rawTitle;
+        }
+        if (rawSummary)
+            return rawSummary;
+        return 'Task';
+    }
+
+    /**
+     * Formats the tabular percentage label shown for determinate tasks in Style B capsule mode.
+     *
+     * @param {object} task
+     * @returns {string}
+     */
+    _formatStandalonePercent(task) {
+        if (!task || this._isCompleted || task.state === 'completed' || task.indeterminate)
+            return '';
+        const rawVal = Number(task.progress);
+        const progressVal = Number.isFinite(rawVal) ? Math.max(0, rawVal) : 0;
+        const percent = Math.min(100, Math.round(progressVal > 1.0 ? progressVal : progressVal * 100));
+        return `${percent}%`;
+    }
+
+    /**
+     * Resolves a standard Adwaita monochrome symbolic icon for standalone capsule mode.
+     * Never returns 'content-loading-symbolic' (••• dots).
+     *
+     * @returns {string}
+     */
+    _resolveStandaloneIconName() {
+        if (this._isCompleted)
+            return 'object-select-symbolic';
+        const op = this._activeTask?.opType;
+        if (op === 'delete')
+            return 'user-trash-symbolic';
+        if (op === 'copy')
+            return 'edit-copy-symbolic';
+        if (op === 'move' || op === 'transfer')
+            return 'folder-download-symbolic';
+        if (op === 'compress' || op === 'extract')
+            return 'package-x-generic-symbolic';
+        return 'system-run-symbolic';
+    }
+
+    _startActivityDotPulse() {
+        if (this._destroyed || !this._activityDot || this._shouldReduceMotion()) {
+            this._stopActivityDotPulse();
+            return;
+        }
+        if (this._activityDotTimerId)
+            return;
+        this._activityDotDimmed = false;
+        this._activityDot.opacity = 255;
+        this._activityDotTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 950, () => {
+            if (this._destroyed || !this._activityDot || !this._activityDot.visible || this._shouldReduceMotion()) {
+                this._activityDotTimerId = 0;
+                if (this._activityDot) {
+                    this._activityDot.remove_all_transitions?.();
+                    this._activityDot.opacity = 255;
+                }
+                return GLib.SOURCE_REMOVE;
+            }
+            this._activityDotDimmed = !this._activityDotDimmed;
+            const targetOpacity = this._activityDotDimmed ? 115 : 255;
+            if (typeof this._activityDot.ease === 'function') {
+                try {
+                    this._activityDot.ease({
+                        opacity: targetOpacity,
+                        duration: 850,
+                        mode: Clutter?.AnimationMode?.EASE_IN_OUT_SINE ?? 18,
+                    });
+                } catch (e) {
+                    this._activityDot.opacity = targetOpacity;
+                }
+            } else {
+                this._activityDot.opacity = targetOpacity;
+            }
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    _stopActivityDotPulse() {
+        if (this._activityDotTimerId) {
+            GLib.source_remove(this._activityDotTimerId);
+            this._activityDotTimerId = 0;
+        }
+        this._activityDotDimmed = false;
+        if (this._activityDot) {
+            this._activityDot.remove_all_transitions?.();
+            this._activityDot.opacity = 255;
+        }
     }
 
     /**
@@ -1889,7 +2112,7 @@ class BaseIndicatorLogic {
                 this._mediaCard?.hideCard?.();
             }
         } else if (this.isDropdownOpen()) {
-            if (!this._isPointerOverDropdown() && !pointerOverIndicator) {
+            if (this._openIdlePopoverMode === null && !this._isPointerOverDropdown() && !pointerOverIndicator) {
                 this.closeDropdown();
             }
         }
@@ -2190,7 +2413,13 @@ class BaseIndicatorLogic {
 
         const emptyState = this._getEmptyStateInfo();
         if (emptyState) {
-            this.accessible_name = emptyState.text;
+            const idleMode = this.getIdlePopoverMode();
+            if (idleMode === 'tasks')
+                this.accessible_name = 'No active tasks, show recent tasks';
+            else if (idleMode === 'mpris')
+                this.accessible_name = 'No media activity, show recently played';
+            else
+                this.accessible_name = emptyState.text;
             return;
         }
 
@@ -2238,6 +2467,22 @@ class BaseIndicatorLogic {
         }
     }
 
+    _bindInterfaceSettings() {
+        if (this._destroyed || this._interfaceSettingsSignalId || !this._interfaceSettings ||
+            typeof this._interfaceSettings.connect !== 'function') {
+            return;
+        }
+        try {
+            this._interfaceSettingsSignalId = this._interfaceSettings.connect('changed::enable-animations', () => {
+                if (this._destroyed)
+                    return;
+                this._updateUiComponents();
+            });
+        } catch (e) {
+            this._interfaceSettingsSignalId = 0;
+        }
+    }
+
     _shouldReduceMotion() {
         const respectReducedMotion = this._settings?.get_boolean('task-indicator-reduced-motion') ?? true;
         if (!respectReducedMotion) {
@@ -2264,6 +2509,7 @@ class BaseIndicatorLogic {
         try {
             if (!this._interfaceSettings && Gio?.Settings) {
                 this._interfaceSettings = new Gio.Settings({ schema_id: 'org.gnome.desktop.interface' });
+                this._bindInterfaceSettings();
                 return !this._interfaceSettings.get_boolean('enable-animations');
             }
         } catch (e) {}
@@ -2868,11 +3114,15 @@ class BaseIndicatorLogic {
 
         if (!this._allowsMediaInCurrentView())
             this._hideMediaCard();
+        if (this.isDropdownOpen?.() || this.menu?.isOpen) {
+            this._openIdlePopoverMode = null;
+            this.closeDropdown?.({ immediate: true });
+        }
+        this.menu?.removeAll?.();
         if (!this._allowsTasksInCurrentView()) {
             this._cancelCardDwellTimer();
             if (this._mode === 'hover')
                 this.setExpanded(false);
-            this.closeDropdown?.();
         }
 
         this._updateUiComponents();
@@ -3178,8 +3428,9 @@ class BaseIndicatorLogic {
                 } else if (typeof this._mediaCard?.showForActor === 'function') {
                     this._mediaCard.showForActor(this, this._mediaTrack, this._mediaPlaybackStatus);
                 }
-            } else if (!this._isMediaDisplay && this._allowsTasksInCurrentView() &&
-                       (this._activeTask || this._isCompleted || this._hasActiveTask())) {
+            } else if (this.getIdlePopoverMode() !== null ||
+                       (!this._isMediaDisplay && this._allowsTasksInCurrentView() &&
+                        (this._activeTask || this._isCompleted || this._hasActiveTask()))) {
                 this.openDropdown();
             }
         }
@@ -3235,7 +3486,7 @@ class BaseIndicatorLogic {
         const isEscape = symbol === keyEscape || symbol === 'Escape' || event?.keyName === 'Escape';
 
         if (isPlainF10) {
-            if (this._isEmptyModePlaceholder)
+            if (this._isEmptyModePlaceholder && this.getIdlePopoverMode() === null)
                 return Clutter?.EVENT_PROPAGATE ?? false;
             this.togglePinned();
             return Clutter?.EVENT_STOP ?? true;
@@ -3256,6 +3507,45 @@ class BaseIndicatorLogic {
     }
 
 
+    _canOpenDropdown() {
+        if (this._destroyed)
+            return false;
+        if (this._isMediaDisplay)
+            return false;
+        if (this.getIdlePopoverMode() !== null)
+            return true;
+        if (this._isEmptyModePlaceholder)
+            return false;
+        return Boolean(
+            this._enabled &&
+            this._allowsTasksInCurrentView() &&
+            (this._activeTask || this._isCompleted || this._hasActiveTask())
+        );
+    }
+
+    _handleMenuToggle() {
+        if (this._destroyed)
+            return;
+        if (this.isDropdownOpen()) {
+            this.closeDropdown();
+            return;
+        }
+        if (this._isMediaDisplay && this._allowsMediaInCurrentView()) {
+            if (this.menu?.isOpen && typeof this.menu.close === 'function') {
+                this.menu.close();
+            }
+            this.toggleMediaCard();
+            return;
+        }
+        if (this._canOpenDropdown()) {
+            this.toggleDropdown();
+            return;
+        }
+        if (this.menu?.isOpen && typeof this.menu.close === 'function') {
+            this.menu.close();
+        }
+    }
+
     toggleDropdown() {
         if (this._destroyed) return;
         if (this.isDropdownOpen()) {
@@ -3266,7 +3556,9 @@ class BaseIndicatorLogic {
     }
 
     openDropdown() {
-        if (this._destroyed || this._isEmptyModePlaceholder) return;
+        if (!this._canOpenDropdown()) return;
+        const idleMode = this.getIdlePopoverMode();
+        this._openIdlePopoverMode = idleMode;
         this._buildDropdownMenu();
 
         if (this.menu) {
@@ -3312,6 +3604,7 @@ class BaseIndicatorLogic {
 
     closeDropdown(options = {}) {
         if (this._destroyed) return;
+        this._openIdlePopoverMode = null;
         this._isPinned = false;
         this._clearStaggerTimers();
         if (this._menuKeyId && this.menu?.actor && typeof this.menu.actor.disconnect === 'function') {
@@ -3324,6 +3617,7 @@ class BaseIndicatorLogic {
             if (typeof this.menu?.close === 'function') {
                 this.menu.close();
             }
+            this.menu?.removeAll?.();
             this._updateUiComponents();
             if (typeof this.emit === 'function') {
                 this.emit('dropdown-toggled', false);
@@ -3376,11 +3670,234 @@ class BaseIndicatorLogic {
         };
     }
 
+    /**
+     * Formats up to 10 recently played tracks for the idle media history popover.
+     *
+     * @returns {{ items: Array<{ title: string, artist: string, playerTitle: string, desktopEntry: string, relativeTime: string }>, empty: boolean }}
+     */
+    getRecentMediaDropdownData() {
+        const tracks = (this._mediaManager?.getRecentTracks?.() || []).filter(Boolean).slice(0, 10);
+        const items = tracks.map(track => {
+            let resolvedPlayer = track.playerTitle;
+            if (!resolvedPlayer || /(^|\b|_|-|:)instance[\d\-_() ]*($|\b|_|-|:)/i.test(resolvedPlayer)) {
+                resolvedPlayer = playerTitle(track.playerName || track.player || '', track.identity, track.desktopEntry);
+            }
+            return {
+                title: String(track.title || resolvedPlayer || 'Unknown Title'),
+                artist: String(track.artist || ''),
+                playerTitle: String(resolvedPlayer || 'Media Player'),
+                desktopEntry: String(track.desktopEntry || '').trim(),
+                relativeTime: formatRelativeTime(track.playedAt ?? track.timestamp),
+            };
+        });
+        return {
+            items,
+            empty: items.length === 0,
+        };
+    }
+
+    _getAppSystem() {
+        if (this._options?.appSystem)
+            return this._options.appSystem;
+        const globalShell = typeof globalThis !== 'undefined' ? globalThis.Shell : null;
+        if (globalShell?.AppSystem?.get_default)
+            return globalShell.AppSystem.get_default();
+        return Shell?.AppSystem?.get_default?.() ?? null;
+    }
+
+    _activateRecentMediaApp(desktopEntry) {
+        const raw = String(desktopEntry ?? '').trim();
+        if (!raw || this._destroyed)
+            return false;
+        const appSys = this._getAppSystem();
+        if (!appSys || typeof appSys.lookup_app !== 'function')
+            return false;
+        const candidates = raw.endsWith('.desktop')
+            ? [raw, raw.slice(0, -'.desktop'.length)]
+            : [raw, `${raw}.desktop`];
+        let app = null;
+        for (const candidate of candidates) {
+            if (!candidate)
+                continue;
+            try {
+                app = appSys.lookup_app(candidate);
+            } catch (e) {
+                app = null;
+            }
+            if (app)
+                break;
+        }
+        if (!app || typeof app.activate !== 'function')
+            return false;
+        try {
+            app.activate();
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    _clearRecentMedia() {
+        if (this._destroyed)
+            return;
+        this._mediaManager?.clearRecentTracks?.();
+        if (this.isDropdownOpen())
+            this._buildDropdownMenu();
+    }
+
+    _clearRecentTasks() {
+        if (this._destroyed)
+            return;
+        this._taskManager?.clearRecentTasks?.();
+        if (this.isDropdownOpen())
+            this._buildDropdownMenu();
+    }
+
+    _ellipsizeLabel(label) {
+        if (label?.clutter_text && Pango?.EllipsizeMode)
+            label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+    }
+
     _buildDropdownMenu() {
         if (!this.menu) return;
 
         if (typeof this.menu.removeAll === 'function') {
             this.menu.removeAll();
+        }
+
+        const idleMode = this.getIdlePopoverMode?.() ?? null;
+
+        if (idleMode === 'mpris') {
+            const mediaData = this.getRecentMediaDropdownData?.() ?? { items: [], empty: true };
+            if (PopupMenu?.PopupBaseMenuItem) {
+                const cardMenuItem = new PopupMenu.PopupBaseMenuItem({
+                    reactive: false,
+                    can_focus: false,
+                    style_class: 'fuhgawz-popover-card-item',
+                });
+                const cardBox = new St.BoxLayout({
+                    orientation: Clutter.Orientation.VERTICAL,
+                    style_class: 'fuhgawz-popover-card',
+                });
+
+                const headerRow = new St.BoxLayout({
+                    orientation: Clutter.Orientation.HORIZONTAL,
+                    style_class: 'fuhgawz-popover-header-row',
+                    x_expand: true,
+                });
+                const headerLabel = new St.Label({
+                    text: 'Recently played',
+                    style_class: 'fuhgawz-popover-recent-title',
+                    x_expand: true,
+                    y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                });
+                const clearBtn = new St.Button({
+                    style_class: `fuhgawz-popover-clear-btn${mediaData.empty ? ' disabled' : ''}`,
+                    reactive: !mediaData.empty,
+                    can_focus: !mediaData.empty,
+                    track_hover: true,
+                    y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                });
+                clearBtn.set_child(new St.Label({ text: 'Clear' }));
+                clearBtn.connect('clicked', () => {
+                    this._clearRecentMedia?.();
+                });
+                headerRow.add_child(headerLabel);
+                headerRow.add_child(clearBtn);
+                cardBox.add_child(headerRow);
+
+                if (!mediaData.empty) {
+                    for (const item of mediaData.items) {
+                        const trackBtn = new St.Button({
+                            style_class: 'fuhgawz-popover-recent-item fuhgawz-popover-media-item',
+                            reactive: true,
+                            can_focus: true,
+                            track_hover: true,
+                            x_expand: true,
+                        });
+                        const rowBox = new St.BoxLayout({
+                            orientation: Clutter.Orientation.HORIZONTAL,
+                            x_expand: true,
+                        });
+                        const rowIcon = new St.Icon({
+                            icon_name: 'audio-x-generic-symbolic',
+                            style_class: 'fuhgawz-popover-media-icon',
+                            y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                        });
+                        const textCol = new St.BoxLayout({
+                            orientation: Clutter.Orientation.VERTICAL,
+                            style_class: 'fuhgawz-popover-media-text',
+                            x_expand: true,
+                            y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                        });
+                        const titleLabel = new St.Label({
+                            text: item.title,
+                            style_class: 'fuhgawz-popover-media-title',
+                            x_align: Clutter?.ActorAlign?.START ?? 0,
+                        });
+                        this._ellipsizeLabel?.(titleLabel);
+                        const subtitleText = [item.artist, item.playerTitle].filter(Boolean).join(' · ');
+                        const subtitleLabel = new St.Label({
+                            text: subtitleText,
+                            style_class: 'fuhgawz-popover-media-subtitle',
+                            x_align: Clutter?.ActorAlign?.START ?? 0,
+                        });
+                        this._ellipsizeLabel?.(subtitleLabel);
+                        textCol.add_child(titleLabel);
+                        textCol.add_child(subtitleLabel);
+
+                        const timeLabel = new St.Label({
+                            text: item.relativeTime,
+                            style_class: 'fuhgawz-popover-recent-time',
+                            y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                        });
+                        rowBox.add_child(rowIcon);
+                        rowBox.add_child(textCol);
+                        rowBox.add_child(timeLabel);
+                        trackBtn.set_child(rowBox);
+                        trackBtn.connect('clicked', () => {
+                            this.closeDropdown?.({ immediate: true });
+                            this._activateRecentMediaApp?.(item.desktopEntry);
+                        });
+                        cardBox.add_child(trackBtn);
+                    }
+                } else {
+                    const emptyLabel = new St.Label({
+                        text: 'No recently played media',
+                        style_class: 'fuhgawz-popover-empty-label fuhgawz-popover-stat-time',
+                    });
+                    cardBox.add_child(emptyLabel);
+                }
+
+                cardMenuItem.add_child(cardBox);
+                this.menu.addMenuItem(cardMenuItem);
+            } else {
+                this.menu.addMenuItem({
+                    type: 'recent_media_header',
+                    label: 'Recently played',
+                    actions: {
+                        clear: () => this._clearRecentMedia?.(),
+                    },
+                });
+                if (!mediaData.empty) {
+                    for (const item of mediaData.items) {
+                        this.menu.addMenuItem({
+                            type: 'recent_media_item',
+                            ...item,
+                            subtitle: [item.artist, item.playerTitle].filter(Boolean).join(' · '),
+                            actions: {
+                                activate: () => {
+                                    this.closeDropdown?.({ immediate: true });
+                                    return this._activateRecentMediaApp?.(item.desktopEntry);
+                                },
+                            },
+                        });
+                    }
+                } else {
+                    this.menu.addMenuItem({ type: 'empty', label: 'No recently played media' });
+                }
+            }
+            return;
         }
 
         const data = this.getDropdownData();
@@ -3396,6 +3913,91 @@ class BaseIndicatorLogic {
                 orientation: Clutter.Orientation.VERTICAL,
                 style_class: 'fuhgawz-popover-card',
             });
+
+            const appendRecentTaskRows = () => {
+                for (const item of data.recentItems) {
+                    const recentBtn = new St.Button({
+                        style_class: 'fuhgawz-popover-recent-item',
+                        reactive: true,
+                        can_focus: true,
+                        track_hover: true,
+                        x_expand: true,
+                    });
+                    const itemBox = new St.BoxLayout({
+                        orientation: Clutter.Orientation.HORIZONTAL,
+                        x_expand: true,
+                    });
+                    const checkIcon = new St.Icon({
+                        icon_name: 'object-select-symbolic',
+                        style_class: 'fuhgawz-popover-recent-icon',
+                        y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                    });
+                    const itemLabel = new St.Label({
+                        text: item.title,
+                        style_class: 'fuhgawz-popover-recent-label',
+                        x_expand: true,
+                        y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                    });
+                    this._ellipsizeLabel?.(itemLabel);
+                    const timeLabel = new St.Label({
+                        text: item.relativeTime,
+                        style_class: 'fuhgawz-popover-recent-time',
+                        y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                    });
+                    itemBox.add_child(checkIcon);
+                    itemBox.add_child(itemLabel);
+                    itemBox.add_child(timeLabel);
+                    recentBtn.set_child(itemBox);
+                    recentBtn.connect('clicked', () => {
+                        if (item.uri) this.showInFiles(item.uri);
+                        this.closeDropdown();
+                    });
+                    cardBox.add_child(recentBtn);
+                }
+            };
+
+            if (idleMode === 'tasks') {
+                const hasItems = data.recentItems.length > 0;
+                const headerRow = new St.BoxLayout({
+                    orientation: Clutter.Orientation.HORIZONTAL,
+                    style_class: 'fuhgawz-popover-header-row',
+                    x_expand: true,
+                });
+                const recentTitle = new St.Label({
+                    text: 'Recent tasks',
+                    style_class: 'fuhgawz-popover-recent-title',
+                    x_expand: true,
+                    y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                });
+                const clearBtn = new St.Button({
+                    style_class: `fuhgawz-popover-clear-btn${hasItems ? '' : ' disabled'}`,
+                    reactive: hasItems,
+                    can_focus: hasItems,
+                    track_hover: true,
+                    y_align: Clutter?.ActorAlign?.CENTER ?? 0,
+                });
+                clearBtn.set_child(new St.Label({ text: 'Clear' }));
+                clearBtn.connect('clicked', () => {
+                    this._clearRecentTasks?.();
+                });
+                headerRow.add_child(recentTitle);
+                headerRow.add_child(clearBtn);
+                cardBox.add_child(headerRow);
+
+                if (hasItems) {
+                    appendRecentTaskRows();
+                } else {
+                    const emptyLabel = new St.Label({
+                        text: 'No recent tasks yet',
+                        style_class: 'fuhgawz-popover-empty-label fuhgawz-popover-stat-time',
+                    });
+                    cardBox.add_child(emptyLabel);
+                }
+
+                cardMenuItem.add_child(cardBox);
+                this.menu.addMenuItem(cardMenuItem);
+                return;
+            }
 
             // 1. Active Task Card
             if (data.activeCard) {
@@ -3546,44 +4148,7 @@ class BaseIndicatorLogic {
                     style_class: 'fuhgawz-popover-recent-title',
                 });
                 cardBox.add_child(recentTitle);
-
-                for (const item of data.recentItems) {
-                    const recentBtn = new St.Button({
-                        style_class: 'fuhgawz-popover-recent-item',
-                        reactive: true,
-                        can_focus: true,
-                        x_expand: true,
-                    });
-                    const itemBox = new St.BoxLayout({
-                        orientation: Clutter.Orientation.HORIZONTAL,
-                        x_expand: true,
-                    });
-                    const checkIcon = new St.Icon({
-                        icon_name: 'object-select-symbolic',
-                        style_class: 'fuhgawz-popover-recent-icon',
-                        y_align: Clutter?.ActorAlign?.CENTER ?? 0,
-                    });
-                    const itemLabel = new St.Label({
-                        text: item.title,
-                        style_class: 'fuhgawz-popover-recent-label',
-                        x_expand: true,
-                        y_align: Clutter?.ActorAlign?.CENTER ?? 0,
-                    });
-                    const timeLabel = new St.Label({
-                        text: item.relativeTime,
-                        style_class: 'fuhgawz-popover-recent-time',
-                        y_align: Clutter?.ActorAlign?.CENTER ?? 0,
-                    });
-                    itemBox.add_child(checkIcon);
-                    itemBox.add_child(itemLabel);
-                    itemBox.add_child(timeLabel);
-                    recentBtn.set_child(itemBox);
-                    recentBtn.connect('clicked', () => {
-                        if (item.uri) this.showInFiles(item.uri);
-                        this.closeDropdown();
-                    });
-                    cardBox.add_child(recentBtn);
-                }
+                appendRecentTaskRows();
             } else if (!data.activeCard) {
                 const emptyLabel = new St.Label({
                     text: 'No Active or Recent Tasks',
@@ -3596,6 +4161,32 @@ class BaseIndicatorLogic {
             this.menu.addMenuItem(cardMenuItem);
         } else {
             // Headless fallback representation for unit tests
+            if (idleMode === 'tasks') {
+                this.menu.addMenuItem({
+                    type: 'recent_header',
+                    label: 'Recent tasks',
+                    actions: {
+                        clear: () => this._clearRecentTasks?.(),
+                    },
+                });
+                if (data.recentItems.length > 0) {
+                    for (const item of data.recentItems) {
+                        this.menu.addMenuItem({
+                            type: 'recent_item',
+                            ...item,
+                            actions: {
+                                showInFiles: () => this.showInFiles(item.uri),
+                                openFile: () => this.openFile(item.uri),
+                                copyPath: () => this.copyPath(item.uri),
+                            },
+                        });
+                    }
+                } else {
+                    this.menu.addMenuItem({ type: 'empty', label: 'No recent tasks yet' });
+                }
+                return;
+            }
+
             if (data.activeCard) {
                 const card = data.activeCard;
                 const cardProgressBar = new TaskProgressBar({ progress: card.progress, indeterminate: card.indeterminate });
@@ -3940,6 +4531,55 @@ class BaseIndicatorLogic {
         const hasTaskContent = Boolean(this._activeTask || this._isCompleted);
         const allowTasks = this._allowsTasksInCurrentView();
         const showTaskChrome = Boolean(allowTasks && this._enabled && hasTaskContent && !this._isMediaDisplay);
+        const isStandaloneCapsule = Boolean(showTaskChrome && this._placement === 'standalone');
+        const isIndeterminateCapsule = Boolean(isStandaloneCapsule && !this._isCompleted && this._activeTask?.indeterminate);
+        const isDeterminateCapsule = Boolean(isStandaloneCapsule && !this._isCompleted && !this._activeTask?.indeterminate);
+
+        if (this._taskCapsule) {
+            if (showTaskChrome) {
+                this._taskCapsule.show?.();
+                this._taskCapsule.visible = true;
+                if (this._placement === 'standalone') {
+                    this._taskCapsule.add_style_class_name?.('fuhgawz-task-capsule');
+                    this._taskCapsuleContent?.add_style_class_name?.('fuhgawz-task-capsule-content');
+                    if (this._isCompleted)
+                        this._taskCapsule.add_style_class_name?.('completed');
+                    else
+                        this._taskCapsule.remove_style_class_name?.('completed');
+                    if (this._isDropdownOpen)
+                        this._taskCapsule.add_style_class_name?.('is-open');
+                    else
+                        this._taskCapsule.remove_style_class_name?.('is-open');
+                } else {
+                    this._taskCapsule.remove_style_class_name?.('fuhgawz-task-capsule');
+                    this._taskCapsule.remove_style_class_name?.('completed');
+                    this._taskCapsule.remove_style_class_name?.('is-open');
+                    this._taskCapsuleContent?.remove_style_class_name?.('fuhgawz-task-capsule-content');
+                }
+            } else {
+                this._taskCapsule.remove_style_class_name?.('fuhgawz-task-capsule');
+                this._taskCapsule.remove_style_class_name?.('completed');
+                this._taskCapsule.remove_style_class_name?.('is-open');
+                this._taskCapsuleContent?.remove_style_class_name?.('fuhgawz-task-capsule-content');
+                this._taskCapsule.hide?.();
+                this._taskCapsule.visible = false;
+            }
+        }
+
+        if (this._activityDot) {
+            if (isIndeterminateCapsule) {
+                this._activityDot.show?.();
+                this._activityDot.visible = true;
+                if (this._shouldReduceMotion())
+                    this._stopActivityDotPulse();
+                else
+                    this._startActivityDotPulse();
+            } else {
+                this._stopActivityDotPulse();
+                this._activityDot.hide?.();
+                this._activityDot.visible = false;
+            }
+        }
 
         if (this._compactLabelWidget) {
             if (this._isMediaDisplay) {
@@ -3968,7 +4608,11 @@ class BaseIndicatorLogic {
                     this._compactLabelWidget.hide();
                 this._compactLabelWidget.visible = false;
             }
-            this._compactLabelWidget.text = this._marqueeActiveText || this._labelText;
+            if (hasStWidget && typeof this._compactLabelWidget.reactive === 'boolean')
+                this._compactLabelWidget.reactive = this._placement !== 'standalone';
+            this._compactLabelWidget.text = isStandaloneCapsule
+                ? this._formatStandaloneLabel(this._activeTask)
+                : (this._marqueeActiveText || this._labelText);
             if (this._isMediaDisplay) {
                 this._compactLabelWidget.add_style_class_name?.('fuhgawz-media-indicator-label');
                 if (this._mediaPlaybackStatus === 'Paused')
@@ -3987,6 +4631,24 @@ class BaseIndicatorLogic {
                 if (typeof this._compactLabelWidget.remove_style_class_name === 'function') {
                     this._compactLabelWidget.remove_style_class_name('completed');
                 }
+            }
+        }
+
+        if (this._percentLabelWidget) {
+            if (isDeterminateCapsule) {
+                const percentText = this._formatStandalonePercent(this._activeTask);
+                this._percentLabelWidget.text = percentText;
+                if (percentText) {
+                    this._percentLabelWidget.show?.();
+                    this._percentLabelWidget.visible = true;
+                } else {
+                    this._percentLabelWidget.hide?.();
+                    this._percentLabelWidget.visible = false;
+                }
+            } else {
+                this._percentLabelWidget.text = '';
+                this._percentLabelWidget.hide?.();
+                this._percentLabelWidget.visible = false;
             }
         }
 
@@ -4079,6 +4741,7 @@ class BaseIndicatorLogic {
         }
 
         if (this._progressBar) {
+            this._progressBar.setVariant?.(this._placement === 'standalone' ? 'capsule' : 'hairline');
             if (typeof this._progressBar.setCompleted === 'function') {
                 this._progressBar.setCompleted(this._isCompleted);
             }
@@ -4130,9 +4793,16 @@ class BaseIndicatorLogic {
         }
 
         if (this._actionButton) {
-            if (!showTaskChrome) {
+            const showActionButton = Boolean(showTaskChrome && this._placement !== 'standalone');
+            if (!showActionButton) {
                 if (typeof this._actionButton.hide === 'function') this._actionButton.hide();
                 this._actionButton.visible = false;
+                if (typeof this._actionButton.remove_style_pseudo_class === 'function') {
+                    this._actionButton.remove_style_pseudo_class('active');
+                }
+                if (typeof this._actionButton.remove_style_class_name === 'function') {
+                    this._actionButton.remove_style_class_name('active');
+                }
             } else {
                 if (typeof this._actionButton.show === 'function') this._actionButton.show();
                 this._actionButton.visible = true;
@@ -4217,9 +4887,12 @@ class BaseIndicatorLogic {
         }
 
         if (this._statusIconWidget) {
+            const showStatusIcon = Boolean(showTaskChrome && !isIndeterminateCapsule);
             let iconName = 'content-loading-symbolic';
             if (this._isMediaDisplay) {
                 iconName = 'audio-x-generic-symbolic';
+            } else if (isStandaloneCapsule) {
+                iconName = this._resolveStandaloneIconName();
             } else if (this._isCompleted) {
                 iconName = 'object-select-symbolic';
             } else if (this._activeTask?.opType) {
@@ -4240,7 +4913,9 @@ class BaseIndicatorLogic {
             } else {
                 this._statusIconWidget.icon_name = iconName;
             }
-            if (!showTaskChrome) {
+            if (hasStWidget && typeof this._statusIconWidget.reactive === 'boolean')
+                this._statusIconWidget.reactive = this._placement !== 'standalone';
+            if (!showStatusIcon) {
                 if (typeof this._statusIconWidget.hide === 'function')
                     this._statusIconWidget.hide();
                 this._statusIconWidget.visible = false;
@@ -4276,6 +4951,14 @@ class BaseIndicatorLogic {
         }
         const emptyState = this._getEmptyStateInfo();
         this._isEmptyModePlaceholder = Boolean(emptyState);
+        const idlePopoverMode = this.getIdlePopoverMode();
+
+        if (this._isDropdownOpen && this._openIdlePopoverMode !== null && idlePopoverMode !== this._openIdlePopoverMode) {
+            this._openIdlePopoverMode = null;
+            this.closeDropdown({ immediate: true });
+        } else if (!this._isDropdownOpen && !this.menu?.isOpen && !this._canOpenDropdown()) {
+            this.menu?.removeAll?.();
+        }
 
         if (this._emptyStatePill) {
             if (emptyState) {
@@ -4301,10 +4984,24 @@ class BaseIndicatorLogic {
 
         if (emptyState) {
             this.add_style_class_name?.('fuhgawz-mode-empty');
-            if (typeof this.can_focus === 'boolean')
-                this.can_focus = false;
+            if (idlePopoverMode !== null) {
+                this.remove_style_class_name?.('fuhgawz-mode-empty-disabled');
+                if (this._isDropdownOpen)
+                    this._emptyStatePill?.add_style_class_name?.('is-open');
+                else
+                    this._emptyStatePill?.remove_style_class_name?.('is-open');
+                if (typeof this.can_focus === 'boolean')
+                    this.can_focus = true;
+            } else {
+                this.add_style_class_name?.('fuhgawz-mode-empty-disabled');
+                this._emptyStatePill?.remove_style_class_name?.('is-open');
+                if (typeof this.can_focus === 'boolean')
+                    this.can_focus = false;
+            }
         } else {
             this.remove_style_class_name?.('fuhgawz-mode-empty');
+            this.remove_style_class_name?.('fuhgawz-mode-empty-disabled');
+            this._emptyStatePill?.remove_style_class_name?.('is-open');
             if (typeof this.can_focus === 'boolean')
                 this.can_focus = true;
         }
@@ -4493,6 +5190,7 @@ class BaseIndicatorLogic {
         if (this._destroyed) return;
         this._destroyed = true;
         this._stopMenuZoneTracking();
+        this._stopActivityDotPulse();
         this._stopMediaTimeTimer();
         this._stopMediaMarquee();
         this._cancelCardDwellTimer();
@@ -4506,6 +5204,11 @@ class BaseIndicatorLogic {
             try { this._mediaChip.destroy(); } catch (e) {}
             this._mediaChip = null;
         }
+        if (this._interfaceSettings && this._interfaceSettingsSignalId &&
+            typeof this._interfaceSettings.disconnect === 'function') {
+            try { this._interfaceSettings.disconnect(this._interfaceSettingsSignalId); } catch (e) {}
+        }
+        this._interfaceSettingsSignalId = 0;
         this._interfaceSettings = null;
 
         this._activeTask = null;
@@ -4520,6 +5223,12 @@ class BaseIndicatorLogic {
             this._autoHideTimerId = 0;
         }
 
+        if (this._taskManager && this._tmRecentClearedSignalId) {
+            try {
+                this._taskManager.disconnect(this._tmRecentClearedSignalId);
+            } catch (e) {}
+            this._tmRecentClearedSignalId = 0;
+        }
         if (this._taskManager && this._tmSignalIds.length > 0) {
             for (const sId of this._tmSignalIds) {
                 try {
@@ -4538,6 +5247,10 @@ class BaseIndicatorLogic {
             this._settingsSignalIds = [];
         }
 
+        if (this._mediaManager && this._mediaRecentSignalId) {
+            try { this._mediaManager.disconnect(this._mediaRecentSignalId); } catch (e) {}
+            this._mediaRecentSignalId = 0;
+        }
         if (this._mediaManager && this._mediaSignalIds.length > 0) {
             for (const sId of this._mediaSignalIds) {
                 try { this._mediaManager.disconnect(sId); } catch (e) {}
@@ -4555,6 +5268,7 @@ class BaseIndicatorLogic {
         this._isCompressed = false;
         this._customChipActor = null;
         this._floatingCardActor = null;
+        this._openIdlePopoverMode = null;
         this._isPinned = false;
         this._menuActionInProgress = false;
         if (this._menuKeyId && this.menu?.actor && typeof this.menu.actor.disconnect === 'function') {
@@ -4565,6 +5279,12 @@ class BaseIndicatorLogic {
         const main = this._getMain();
 
         if (this.menu) {
+            if (this._origMenuToggle) {
+                try {
+                    this.menu.toggle = this._origMenuToggle;
+                } catch (e) {}
+                this._origMenuToggle = null;
+            }
             if (this._menuOpenStateId && typeof this.menu.disconnect === 'function') {
                 try {
                     this.menu.disconnect(this._menuOpenStateId);
@@ -4626,6 +5346,10 @@ class BaseIndicatorLogic {
         this._parent = null;
 
         this._unbindAppMenu();
+        this._taskCapsule = null;
+        this._taskCapsuleContent = null;
+        this._activityDot = null;
+        this._percentLabelWidget = null;
         this._appMenuButton = null;
     }
 }
@@ -4680,12 +5404,43 @@ if (hasStWidget) {
                 }
 
                 this._box = new St.BoxLayout({
+                    orientation: Clutter.Orientation.HORIZONTAL,
                     style_class: 'fuhgawz-task-indicator-box',
                     reactive: true,
                     track_hover: true,
                     clip_to_allocation: true,
+                    y_align: Clutter.ActorAlign.CENTER,
                 });
                 this.clip_to_allocation = true;
+
+                this._taskCapsule = new St.Widget({
+                    layout_manager: new Clutter.BinLayout(),
+                    style_class: 'fuhgawz-task-capsule-host',
+                    reactive: false,
+                    clip_to_allocation: true,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                this._taskCapsule.hide();
+                this._taskCapsule.visible = false;
+
+                this._taskCapsuleContent = new St.BoxLayout({
+                    orientation: Clutter.Orientation.HORIZONTAL,
+                    style_class: 'fuhgawz-task-inline-box',
+                    reactive: false,
+                    x_expand: true,
+                    y_expand: true,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                this._taskCapsule.add_child(this._taskCapsuleContent);
+
+                this._activityDot = new St.Widget({
+                    style_class: 'fuhgawz-task-activity-dot',
+                    reactive: false,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                this._activityDot.hide();
+                this._activityDot.visible = false;
+                this._taskCapsuleContent.add_child(this._activityDot);
 
                 this._statusIconWidget = new St.Icon({
                     style_class: 'fuhgawz-task-icon',
@@ -4697,6 +5452,8 @@ if (hasStWidget) {
                 this._statusIconWidget.hide();
                 this._statusIconWidget.visible = false;
                 this._statusIconWidget.connect('button-release-event', (_actor, event) => {
+                    if (this._placement === 'standalone')
+                        return Clutter.EVENT_PROPAGATE;
                     if (this._isMediaDisplay) {
                         let button = 0;
                         try { button = event?.get_button?.() ?? 0; } catch (e) {}
@@ -4708,7 +5465,7 @@ if (hasStWidget) {
                     this.toggleDropdown();
                     return Clutter ? Clutter.EVENT_STOP : true;
                 });
-                this._box.add_child(this._statusIconWidget);
+                this._taskCapsuleContent.add_child(this._statusIconWidget);
 
                 this._compactLabelWidget = new St.Label({
                     style_class: 'fuhgawz-task-indicator-label',
@@ -4720,6 +5477,8 @@ if (hasStWidget) {
                 this._compactLabelWidget.visible = false;
                 this._compactLabelWidget.clutter_text.ellipsize = Pango.EllipsizeMode.END;
                 this._compactLabelWidget.connect('button-release-event', (_actor, event) => {
+                    if (this._placement === 'standalone')
+                        return Clutter.EVENT_PROPAGATE;
                     if (this._isMediaDisplay) {
                         let button = 0;
                         try { button = event?.get_button?.() ?? 0; } catch (e) {}
@@ -4731,7 +5490,19 @@ if (hasStWidget) {
                     this.toggleDropdown();
                     return Clutter ? Clutter.EVENT_STOP : true;
                 });
-                this._box.add_child(this._compactLabelWidget);
+                this._taskCapsuleContent.add_child(this._compactLabelWidget);
+
+                this._percentLabelWidget = new St.Label({
+                    text: '',
+                    style_class: 'fuhgawz-task-percent-label',
+                    reactive: false,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                this._percentLabelWidget.hide();
+                this._percentLabelWidget.visible = false;
+                this._taskCapsuleContent.add_child(this._percentLabelWidget);
+
+                this._box.add_child(this._taskCapsule);
 
                 // Media Chip — Wave (pen design: mhytu)
                 this._mediaChip = new St.Button({
@@ -4836,7 +5607,7 @@ if (hasStWidget) {
                     this._telemetryLabelWidget.clutter_text.ellipsize = Pango.EllipsizeMode.END;
                 this._telemetryLabelWidget.hide();
                 this._telemetryLabelWidget.opacity = 0;
-                this._box.add_child(this._telemetryLabelWidget);
+                this._taskCapsuleContent.add_child(this._telemetryLabelWidget);
 
                 this._sliderToggleIcon = new St.Icon({
                     style_class: 'fuhgawz-task-toggle-icon',
@@ -4864,7 +5635,7 @@ if (hasStWidget) {
                 if (typeof this._sliderToggleWidget.click !== 'function') {
                     this._sliderToggleWidget.click = () => this._sliderToggleWidget.emit('clicked');
                 }
-                this._box.add_child(this._sliderToggleWidget);
+                this._taskCapsuleContent.add_child(this._sliderToggleWidget);
 
                 this._actionIcon = new St.Icon({
                     style_class: 'fuhgawz-task-action-icon',
@@ -4894,9 +5665,10 @@ if (hasStWidget) {
                 if (typeof this._actionButton.click !== 'function') {
                     this._actionButton.click = () => this._actionButton.emit('clicked');
                 }
-                this._box.add_child(this._actionButton);
+                this._taskCapsuleContent.add_child(this._actionButton);
 
                 this._emptyStatePill = new St.BoxLayout({
+                    orientation: Clutter.Orientation.HORIZONTAL,
                     style_class: 'fuhgawz-mode-empty-pill',
                     reactive: false,
                     y_align: Clutter.ActorAlign.CENTER,
@@ -4958,6 +5730,7 @@ if (hasStWidget) {
                 super.vfunc_allocate(box);
                 const allowTasks = this._allowsTasksInCurrentView();
                 if (this._progressBar && this._progressBar.visible && allowTasks && !this._isMediaDisplay &&
+                    this._placement !== 'standalone' &&
                     (this._progressBar.get_parent() === this || this._progressBar._parent === this)) {
                     const availWidth = box.x2 - box.x1;
                     const availHeight = box.y2 - box.y1;
@@ -5140,6 +5913,40 @@ if (hasStWidget) {
                 this.style_classes = new Set(['fuhgawz-task-indicator']);
                 this._explicitWidth = -1;
 
+                const makeMockStyleActor = (baseClass) => ({
+                    style_class: baseClass,
+                    style_classes: new Set(baseClass ? [baseClass] : []),
+                    visible: false,
+                    reactive: false,
+                    opacity: 255,
+                    show() { this.visible = true; },
+                    hide() { this.visible = false; },
+                    remove_all_transitions() {},
+                    add_style_class_name(name) {
+                        this.style_classes.add(name);
+                        this.style_class = Array.from(this.style_classes).join(' ');
+                    },
+                    remove_style_class_name(name) {
+                        this.style_classes.delete(name);
+                        this.style_class = Array.from(this.style_classes).join(' ');
+                    },
+                    has_style_class_name(name) {
+                        return this.style_classes.has(name);
+                    },
+                });
+
+                this._taskCapsule = makeMockStyleActor('fuhgawz-task-capsule-host');
+                this._taskCapsuleContent = makeMockStyleActor('fuhgawz-task-inline-box');
+                this._activityDot = Object.assign(makeMockStyleActor('fuhgawz-task-activity-dot'), {
+                    width: 6,
+                    height: 6,
+                });
+                this._percentLabelWidget = Object.assign(makeMockStyleActor('fuhgawz-task-percent-label'), {
+                    text: '',
+                    set_text(val) { this.text = String(val ?? ''); },
+                    get_text() { return this.text; },
+                });
+
                 this._compactLabelWidget = {
                     text: '',
                     style_class: 'fuhgawz-task-indicator-label',
@@ -5292,10 +6099,22 @@ if (hasStWidget) {
                 };
                 this._emptyStatePill = {
                     style_class: 'fuhgawz-mode-empty-pill',
+                    style_classes: new Set(['fuhgawz-mode-empty-pill']),
                     visible: false,
                     reactive: false,
                     show() { this.visible = true; },
                     hide() { this.visible = false; },
+                    add_style_class_name(name) {
+                        this.style_classes.add(name);
+                        this.style_class = Array.from(this.style_classes).join(' ');
+                    },
+                    remove_style_class_name(name) {
+                        this.style_classes.delete(name);
+                        this.style_class = Array.from(this.style_classes).join(' ');
+                    },
+                    has_style_class_name(name) {
+                        return this.style_classes.has(name);
+                    },
                 };
 
                 this.contains = (actor) => {

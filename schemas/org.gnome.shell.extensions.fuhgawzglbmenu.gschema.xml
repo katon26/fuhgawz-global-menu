@@ -34,7 +34,22 @@
     <key name="system-metric-sensors" type="as">
       <default>['cpu_usage', 'mem_usage', 'load_1m']</default>
       <summary>Selected system metric sensors</summary>
-      <description>Ordered list of up to three discovered system metric sensor IDs rendered in the top panel pill when metrics mode is active.</description>
+      <description>Ordered list of discovered system metric sensor IDs rendered in the top panel pill.</description>
+    </key>
+    <key name="metrics-panel-placement" type="s">
+      <choices>
+        <choice value="left-mode"/>
+        <choice value="right-dock"/>
+      </choices>
+      <default>'left-mode'</default>
+      <summary>System metrics pill placement</summary>
+      <description>Place the system metrics pill inside the left scroll-mode cycle or dock it continuously on the right side of the top panel.</description>
+    </key>
+    <key name="metrics-max-sensors" type="i">
+      <range min="1" max="6"/>
+      <default>3</default>
+      <summary>Maximum system metric pill sensors</summary>
+      <description>Maximum number of pinned system metric sensors rendered in the top panel pill (1 to 6).</description>
     </key>
     <key name="enable-system-menu" type="b">
       <default>true</default>
